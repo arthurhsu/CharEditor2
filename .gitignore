@@ -1,0 +1,31 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local configuration, signing & secrets
+local.properties
+google-services.json
+client_secret*.json
+keystore.properties
+signing.properties
+secrets.properties
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Captures & logs
+captures/
+*.hprof
