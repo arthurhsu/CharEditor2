@@ -119,7 +119,7 @@ val checkMarkdownLineLength by tasks.registering(CheckMarkdownLineLengthTask::cl
     reportFile.set(layout.buildDirectory.file("reports/docs/markdown-line-length.txt"))
     markdownFiles.from(
         layout.projectDirectory.asFileTree.matching {
-            include("IMPLEMENTATION_PLAN.md", "README.md", "docs/**/*.md")
+            include("artifacts/IMPLEMENTATION_PLAN.md", "README.md", "docs/**/*.md")
             exclude("**/build/**", ".gradle/**", ".idea/**")
         },
     )
