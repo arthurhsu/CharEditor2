@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
                     onCommitSimplify = editorViewModel::commitSimplifyPreview,
                     onCancelSimplify = editorViewModel::cancelSimplifyPreview,
                     onPruneSafestPoint = editorViewModel::pruneSafestPoint,
+                    onNudgeSelection = editorViewModel::nudgeSelection,
                     onUpdateGuides = editorViewModel::updateGuides,
                     onTogglePreviewBackground = editorViewModel::togglePreviewBackground,
                     onToggleRightPanel = editorViewModel::toggleRightPanel,

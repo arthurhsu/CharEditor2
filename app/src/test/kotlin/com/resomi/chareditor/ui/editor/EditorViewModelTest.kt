@@ -535,4 +535,61 @@ class EditorViewModelTest {
                     .dots.size,
             )
         }
+
+    @Test
+    fun nudgeSelection_movesNodeOrWholeStrokeWithClampingAndCollapseGuard() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            advanceUntilIdle()
+
+            vm.commitDrawnStroke(listOf(Pt(10, 10), Pt(15, 10)))
+            advanceUntilIdle()
+
+            // Nudging whole stroke (selectedNodeIndex == null) translates all points and preserves width at border.
+            vm.selectStroke(0, null)
+            vm.nudgeSelection(dx = -20, dy = 5)
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(0, 15), Pt(5, 15)),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots,
+            )
+
+            // Nudging further left at x=0 is a clean no-op without pushing an extra Undo snapshot.
+            val histAtEdge = vm.uiState.value.history
+            vm.nudgeSelection(dx = -5, dy = 0)
+            assertEquals(histAtEdge, vm.uiState.value.history)
+
+            // Nudging selected node 0 right by +5 onto node 1 (5, 15) is rejected to avoid 1-point collapse.
+            vm.selectStroke(0, 0)
+            vm.nudgeSelection(dx = 5, dy = 0)
+            assertEquals(
+                Pt(0, 15),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots[0],
+            )
+            assertTrue(
+                vm.uiState.value.message
+                    ?.contains("collapse") == true,
+            )
+
+            // Nudging selected node 0 down by +1 moves only node 0 and supports Undo.
+            vm.clearMessage()
+            vm.nudgeSelection(dx = 0, dy = 1)
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(0, 16), Pt(5, 15)),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots,
+            )
+            assertEquals(0, vm.uiState.value.selectedNodeIndex)
+
+            vm.undo()
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(0, 15), Pt(5, 15)),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots,
+            )
+        }
 }

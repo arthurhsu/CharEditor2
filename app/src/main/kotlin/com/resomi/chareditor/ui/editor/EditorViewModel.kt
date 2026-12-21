@@ -7,6 +7,7 @@ import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.domain.codec.CharacterJsonCodec
 import com.resomi.chareditor.domain.history.EditorSnapshot
 import com.resomi.chareditor.domain.math.StrokeSimplifier
+import com.resomi.chareditor.domain.math.TransformMath
 import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.Character
 import com.resomi.chareditor.domain.model.Pt
@@ -266,6 +267,61 @@ class EditorViewModel(
                     activeStrokeRawDots = null,
                     simplifyTolerance = 0.0,
                     lastSimplifyError = pruned.maxError,
+                )
+            nextCharacter = built
+            nextState
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
+    /**
+     * Nudges the selected node (when a node is selected) or the entire selected stroke
+     * by ([dx], [dy]) canvas units with border-safe clamping and single-point collapse protection.
+     */
+    fun nudgeSelection(
+        dx: Int,
+        dy: Int,
+    ) {
+        if (dx == 0 && dy == 0) return
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val sIdx = cur.selectedStrokeIndex ?: return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            if (sIdx !in baseStrokes.indices) return@update cur
+            val origStroke = baseStrokes[sIdx]
+            val nIdx = cur.selectedNodeIndex
+
+            val updatedStroke: Stroke
+            val keptNodeIdx: Int?
+            if (nIdx != null && nIdx in origStroke.dots.indices) {
+                val movedPt = Pt(origStroke.dots[nIdx].x + dx, origStroke.dots[nIdx].y + dy).clamped()
+                if (movedPt == origStroke.dots[nIdx]) return@update cur
+                val updatedDots = origStroke.dots.toMutableList().apply { this[nIdx] = movedPt }
+                if (origStroke.dots.deduplicateAdjacent().size >= 2 && updatedDots.deduplicateAdjacent().size < 2) {
+                    return@update cur.copy(message = "Cannot collapse stroke to a single point")
+                }
+                updatedStroke = origStroke.copy(dots = updatedDots)
+                keptNodeIdx = nIdx
+            } else {
+                val translated = TransformMath.translate(origStroke, dx, dy)
+                if (translated == origStroke) return@update cur
+                updatedStroke = translated
+                keptNodeIdx = null
+            }
+
+            val updatedStrokes =
+                baseStrokes.mapIndexed { idx, stroke ->
+                    if (idx == sIdx) updatedStroke else stroke
+                }
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = updatedStrokes,
+                    selectedStrokeIndex = sIdx,
+                    selectedNodeIndex = keptNodeIdx,
                 )
             nextCharacter = built
             nextState
