@@ -1,11 +1,14 @@
 package com.resomi.chareditor.ui.editor
 
 import com.resomi.chareditor.domain.math.BoundingBox
+import com.resomi.chareditor.domain.math.SplineMath
 import com.resomi.chareditor.domain.math.TransformMath
 import com.resomi.chareditor.domain.model.CanvasSpec
 import com.resomi.chareditor.domain.model.Stroke
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class TransformHandle {
@@ -32,6 +35,45 @@ data class RotateHandlePlacement(
     val handleY: Double,
     val stemAnchorX: Double,
     val stemAnchorY: Double,
+)
+
+data class CanvasRect(
+    val left: Double,
+    val top: Double,
+    val right: Double,
+    val bottom: Double,
+) {
+    fun contains(
+        x: Double,
+        y: Double,
+    ): Boolean = x in left..right && y in top..bottom
+
+    companion object {
+        fun fromPoints(
+            x1: Double,
+            y1: Double,
+            x2: Double,
+            y2: Double,
+        ): CanvasRect =
+            CanvasRect(
+                left = min(x1, x2).coerceIn(CanvasSpec.MIN_COORD.toDouble(), CanvasSpec.MAX_COORD.toDouble()),
+                top = min(y1, y2).coerceIn(CanvasSpec.MIN_COORD.toDouble(), CanvasSpec.MAX_COORD.toDouble()),
+                right = max(x1, x2).coerceIn(CanvasSpec.MIN_COORD.toDouble(), CanvasSpec.MAX_COORD.toDouble()),
+                bottom = max(y1, y2).coerceIn(CanvasSpec.MIN_COORD.toDouble(), CanvasSpec.MAX_COORD.toDouble()),
+            )
+    }
+}
+
+data class PowerToolsCallbacks(
+    val onSelectStrokesByLasso: (Set<Int>, Boolean) -> Unit = { _, _ -> },
+    val onOptimizeAllStrokes: () -> Unit = {},
+    val onApplyNumericTransform: (
+        dx: Int,
+        dy: Int,
+        scaleXPercent: Double,
+        scaleYPercent: Double,
+        rotateDegrees: Double,
+    ) -> Unit = { _, _, _, _, _ -> },
 )
 
 /**
@@ -269,4 +311,79 @@ object SelectTransformMath {
         }
         return merged
     }
+
+    /**
+     * Returns indices of visible strokes whose dots or rendered cubic curve samples intersect [rect].
+     */
+    fun findStrokesIntersectingRect(
+        strokes: List<Stroke>,
+        rect: CanvasRect,
+        excludedStrokeIndices: Set<Int> = emptySet(),
+    ): Set<Int> {
+        val matched = linkedSetOf<Int>()
+        for (idx in strokes.indices) {
+            if (idx in excludedStrokeIndices) continue
+            val dots = strokes[idx].dots
+            if (dots.isEmpty()) continue
+            if (dots.any { rect.contains(it.x.toDouble(), it.y.toDouble()) }) {
+                matched.add(idx)
+                continue
+            }
+            val segments = SplineMath.computeSegments(dots)
+            var hitCurve = false
+            for (seg in segments) {
+                var prevX = seg.x1
+                var prevY = seg.y1
+                for (step in 1..LASSO_CURVE_SUBDIVISIONS) {
+                    val t = step.toDouble() / LASSO_CURVE_SUBDIVISIONS
+                    val pt = SplineMath.evaluateCubic(seg, t)
+                    if (segmentIntersectsRect(prevX, prevY, pt.x, pt.y, rect)) {
+                        hitCurve = true
+                        break
+                    }
+                    prevX = pt.x
+                    prevY = pt.y
+                }
+                if (hitCurve) break
+            }
+            if (hitCurve) matched.add(idx)
+        }
+        return matched
+    }
+
+    /**
+     * Liang-Barsky segment-vs-AABB intersection test so fast strokes crossing through a narrow lasso match.
+     */
+    private fun segmentIntersectsRect(
+        x0: Double,
+        y0: Double,
+        x1: Double,
+        y1: Double,
+        rect: CanvasRect,
+    ): Boolean {
+        val dx = x1 - x0
+        val dy = y1 - y0
+        var tMin = 0.0
+        var tMax = 1.0
+
+        val p = doubleArrayOf(-dx, dx, -dy, dy)
+        val q = doubleArrayOf(x0 - rect.left, rect.right - x0, y0 - rect.top, rect.bottom - y0)
+        for (i in 0 until 4) {
+            if (p[i] == 0.0) {
+                if (q[i] < 0.0) return false
+            } else {
+                val r = q[i] / p[i]
+                if (p[i] < 0.0) {
+                    if (r > tMax) return false
+                    if (r > tMin) tMin = r
+                } else {
+                    if (r < tMin) return false
+                    if (r < tMax) tMax = r
+                }
+            }
+        }
+        return tMin <= tMax
+    }
+
+    private const val LASSO_CURVE_SUBDIVISIONS: Int = 8
 }

@@ -42,6 +42,7 @@ import com.resomi.chareditor.data.local.FileUnderlayStore
 import com.resomi.chareditor.domain.math.BoundingBox
 import com.resomi.chareditor.domain.math.HitTestMath
 import com.resomi.chareditor.domain.math.NodeEditHit
+import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +86,7 @@ fun CalligraphyCanvas(
     underlay: UnderlayConfig = UnderlayConfig(),
     hiddenStrokeIndices: Set<Int> = emptySet(),
     alwaysHighlightSelection: Boolean = false,
+    onSelectStrokesByLasso: (Set<Int>, Boolean) -> Unit = { _, _ -> },
 ) {
     val latestStrokes by rememberUpdatedState(strokes)
     val latestHiddenStrokeIndices by rememberUpdatedState(hiddenStrokeIndices)
@@ -97,6 +99,7 @@ fun CalligraphyCanvas(
     val latestOnStrokeCommitted by rememberUpdatedState(onStrokeCommitted)
     val latestOnSelectStroke by rememberUpdatedState(onSelectStroke)
     val latestOnToggleStrokeSelection by rememberUpdatedState(onToggleStrokeSelection)
+    val latestOnSelectStrokesByLasso by rememberUpdatedState(onSelectStrokesByLasso)
     val latestOnBeginTransform by rememberUpdatedState(onBeginTransform)
     val latestOnPreviewTransform by rememberUpdatedState(onPreviewTransform)
     val latestOnCommitTransform by rememberUpdatedState(onCommitTransform)
@@ -116,15 +119,32 @@ fun CalligraphyCanvas(
     var stageSizePx by remember { mutableFloatStateOf(0f) }
     var inProgressDots by remember { mutableStateOf<List<Pt>?>(null) }
     var loupeState by remember { mutableStateOf<MagnifierLoupeState?>(null) }
+    var activeLassoRect by remember { mutableStateOf<CanvasRect?>(null) }
 
     LaunchedEffect(isNodeDragActive) {
         if (!isNodeDragActive) loupeState = null
+    }
+    LaunchedEffect(activeTool) {
+        if (activeTool != EditorTool.SELECT) activeLassoRect = null
     }
 
     val cachedStrokes = remember(strokes) { precomputeStrokeGeometry(strokes) }
     val cachedGhost =
         remember(ghostOverlayDots) {
             ghostOverlayDots?.takeIf { it.isNotEmpty() }?.let { precomputeStrokeGeometry(listOf(Stroke(it))).firstOrNull() }
+        }
+    val singleVisibleNodeStrokeDots =
+        if (activeTool == EditorTool.NODES && !isNodeDragActive && ghostOverlayDots == null) {
+            selectedStrokeIndices
+                .singleOrNull()
+                ?.takeIf { it !in hiddenStrokeIndices }
+                ?.let { strokes.getOrNull(it)?.dots }
+        } else {
+            null
+        }
+    val safestPruneNodeIndex =
+        remember(singleVisibleNodeStrokeDots) {
+            singleVisibleNodeStrokeDots?.let { StrokeSimplifier.findSafestPointToPrune(it)?.dotIndex }
         }
     val reusablePath = remember { Path() }
     val reusableUnderlayPaint = remember { createUnderlayFontPaint() }
@@ -220,6 +240,7 @@ fun CalligraphyCanvas(
                         var candidateHandle: TransformHandle? = null
                         var tappedStrokeIdx: Int? = null
                         var isTransforming = false
+                        var isLassoing = false
 
                         var movedBeyondTapSlop = false
 
@@ -319,6 +340,10 @@ fun CalligraphyCanvas(
                                     if (isTransforming) {
                                         isTransforming = false
                                         latestOnCancelTransform()
+                                    }
+                                    if (isLassoing) {
+                                        isLassoing = false
+                                        activeLassoRect = null
                                     }
                                     isDesktopPan = false
                                     candidateDragStrokeIdx = -1
@@ -426,6 +451,22 @@ fun CalligraphyCanvas(
                                                 curExact.y,
                                             )
                                             active.consume()
+                                        } else if (movedBeyondTapSlop && handle == null && active.pressed) {
+                                            isLassoing = true
+                                            val curExact =
+                                                latestViewport.screenToCanvasExact(
+                                                    active.position.x,
+                                                    active.position.y,
+                                                    stageSizePx,
+                                                )
+                                            activeLassoRect =
+                                                CanvasRect.fromPoints(
+                                                    dragStartCanvasX,
+                                                    dragStartCanvasY,
+                                                    curExact.x,
+                                                    curExact.y,
+                                                )
+                                            active.consume()
                                         }
                                     }
                                 } else if (toolAtDown == EditorTool.NODES && isPrimaryAllowed && stageSizePx > 0f) {
@@ -501,6 +542,19 @@ fun CalligraphyCanvas(
                                     if (isTransforming) {
                                         isTransforming = false
                                         latestOnCommitTransform()
+                                    } else if (isLassoing) {
+                                        val rect = activeLassoRect
+                                        isLassoing = false
+                                        activeLassoRect = null
+                                        if (rect != null) {
+                                            val matched =
+                                                SelectTransformMath.findStrokesIntersectingRect(
+                                                    strokes = latestStrokes,
+                                                    rect = rect,
+                                                    excludedStrokeIndices = latestHiddenStrokeIndices,
+                                                )
+                                            latestOnSelectStrokesByLasso(matched, shiftHeldAtDown)
+                                        }
                                     } else if (!movedBeyondTapSlop) {
                                         val hitStroke = tappedStrokeIdx
                                         if (hitStroke != null) {
@@ -538,6 +592,7 @@ fun CalligraphyCanvas(
                         } finally {
                             inProgressDots = null
                             loupeState = null
+                            activeLassoRect = null
                             if (isNodeDragging) {
                                 latestOnCancelNodeDrag()
                             }
@@ -587,6 +642,10 @@ fun CalligraphyCanvas(
             if (activeTool == EditorTool.SELECT && selectedStrokesBounds != null) {
                 drawTransformOverlay(bounds = selectedStrokesBounds, viewportZoom = viewport.zoom)
             }
+            val lasso = activeLassoRect
+            if (activeTool == EditorTool.SELECT && lasso != null) {
+                drawSelectionLasso(rect = lasso, viewportZoom = viewport.zoom)
+            }
             if (activeTool == EditorTool.NODES) {
                 val singleIdx = selectedStrokeIndices.singleOrNull()
                 if (singleIdx != null && singleIdx !in hiddenStrokeIndices) {
@@ -595,6 +654,7 @@ fun CalligraphyCanvas(
                             stroke = selected,
                             selectedNodeIndex = selectedNodeIndex,
                             viewportZoom = viewport.zoom,
+                            safestPruneNodeIndex = safestPruneNodeIndex,
                         )
                     }
                 }

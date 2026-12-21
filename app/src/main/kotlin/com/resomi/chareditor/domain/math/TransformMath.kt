@@ -180,6 +180,59 @@ object TransformMath {
         return fitInsideCanvas(strokes, rawTransformed)
     }
 
+    /**
+     * Composes scale -> clockwise rotation around the selection bounding-box center -> translation
+     * in a single floating-point pass, rounding and fitting inside `0..511` once to avoid intermediate
+     * border-clamp shifts and double integer quantization.
+     */
+    fun transformAffine(
+        strokes: List<Stroke>,
+        scaleX: Double,
+        scaleY: Double,
+        rotateDegrees: Double,
+        dx: Int,
+        dy: Int,
+    ): List<Stroke> {
+        require(scaleX.isFinite() && scaleX > 0.0) { "scaleX must be finite and > 0, got $scaleX" }
+        require(scaleY.isFinite() && scaleY > 0.0) { "scaleY must be finite and > 0, got $scaleY" }
+        require(rotateDegrees.isFinite()) { "rotateDegrees must be finite, got $rotateDegrees" }
+
+        val bbox = boundingBox(strokes) ?: return strokes
+        val px = bbox.centerX
+        val py = bbox.centerY
+
+        val effectiveSx =
+            if (bbox.width > 0) {
+                max(scaleX, min(MIN_SCALE_SPAN, bbox.width.toDouble()) / bbox.width)
+            } else {
+                scaleX
+            }
+        val effectiveSy =
+            if (bbox.height > 0) {
+                max(scaleY, min(MIN_SCALE_SPAN, bbox.height.toDouble()) / bbox.height)
+            } else {
+                scaleY
+            }
+        val rad = Math.toRadians(rotateDegrees)
+        val cosT = cos(rad)
+        val sinT = sin(rad)
+
+        val rawTransformed =
+            strokes.map { stroke ->
+                stroke.dots.map { pt ->
+                    val sx = (pt.x - px) * effectiveSx
+                    val sy = (pt.y - py) * effectiveSy
+                    val rx = sx * cosT - sy * sinT
+                    val ry = sx * sinT + sy * cosT
+                    Pt(
+                        x = (px + rx + dx).roundToInt(),
+                        y = (py + ry + dy).roundToInt(),
+                    )
+                }
+            }
+        return fitInsideCanvas(strokes, rawTransformed)
+    }
+
     private fun fitInsideCanvas(
         originals: List<Stroke>,
         transformedDots: List<List<Pt>>,

@@ -711,6 +711,97 @@ class EditorViewModel(
         }
     }
 
+    /**
+     * Applies a drag-lasso selection in Select mode, excluding hidden strokes and supporting Shift-additive union.
+     */
+    fun selectStrokesByLasso(
+        strokeIndices: Set<Int>,
+        additive: Boolean,
+    ) {
+        _uiState.update { state ->
+            if (state.isTransientEditActive) return@update state
+            val strokes = state.activeGlyph.strokes
+            val valid = strokeIndices.filter { it in strokes.indices && it !in state.hiddenStrokeIndices }.toSet()
+            val nextSelection =
+                if (additive) {
+                    (state.selectedStrokeIndices.filter { it in strokes.indices && it !in state.hiddenStrokeIndices } + valid)
+                        .toSet()
+                } else {
+                    valid
+                }
+            val singleIdx = nextSelection.singleOrNull()
+            val keepRaw = state.activeStrokeRawDots?.takeIf { it.first == singleIdx }
+            state.copy(
+                selectedStrokeIndices = nextSelection,
+                selectedNodeIndex = null,
+                activeNodeDrag = null,
+                activeTransform = null,
+                liveDragStrokes = null,
+                activeStrokeRawDots = keepRaw,
+                simplifyTolerance = if (keepRaw != null) state.simplifyTolerance else 0.0,
+                lastSimplifyError = if (keepRaw != null) state.lastSimplifyError else 0.0,
+                simplifyPreview = null,
+            )
+        }
+    }
+
+    /**
+     * Applies exact numeric scale, rotation, and translation to the selected visible stroke(s)
+     * in one unified Undo snapshot.
+     */
+    fun applyNumericTransform(
+        dx: Int,
+        dy: Int,
+        scaleXPercent: Double,
+        scaleYPercent: Double,
+        rotateDegrees: Double,
+    ) {
+        if (dx !in -511..511 || dy !in -511..511) return
+        if (!scaleXPercent.isFinite() || !scaleYPercent.isFinite() || !rotateDegrees.isFinite()) return
+        if (scaleXPercent !in 5.0..1600.0 || scaleYPercent !in 5.0..1600.0 || rotateDegrees !in -360.0..360.0) return
+
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            if (cur.isTransientEditActive) return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            val sortedIndices =
+                cur.selectedStrokeIndices
+                    .filter { it in baseStrokes.indices && it !in cur.hiddenStrokeIndices }
+                    .sorted()
+            if (sortedIndices.isEmpty()) return@update cur
+
+            val selectedBase = sortedIndices.map { baseStrokes[it] }
+            val transformed =
+                TransformMath.transformAffine(
+                    strokes = selectedBase,
+                    scaleX = scaleXPercent / 100.0,
+                    scaleY = scaleYPercent / 100.0,
+                    rotateDegrees = rotateDegrees,
+                    dx = dx,
+                    dy = dy,
+                )
+            if (transformed == selectedBase) return@update cur
+
+            val mutable = baseStrokes.toMutableList()
+            for (i in sortedIndices.indices) {
+                mutable[sortedIndices[i]] = transformed[i]
+            }
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = mutable,
+                    selectedStrokeIndices = sortedIndices.toSet(),
+                    selectedNodeIndex = null,
+                )
+            nextCharacter = built
+            nextState
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
     fun beginTransform() {
         _uiState.update { cur ->
             if (cur.activeTool != EditorTool.SELECT) return@update cur
@@ -892,6 +983,66 @@ class EditorViewModel(
                 )
             nextCharacter = built
             nextState
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
+    /**
+     * Simplifies every stroke in the active glyph at [tolerance] in a single unified Undo snapshot.
+     */
+    fun optimizeAllStrokesInGlyph(tolerance: Double = StrokeSimplifier.DEFAULT_TOLERANCE) {
+        if (!tolerance.isFinite()) return
+        val safeTolerance = tolerance.coerceIn(0.0, MAX_SIMPLIFY_TOLERANCE)
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            if (cur.isTransientEditActive) return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            if (baseStrokes.isEmpty()) return@update cur
+
+            var optimizedCount = 0
+            var removedPoints = 0
+            val updatedStrokes =
+                baseStrokes.mapIndexed { idx, stroke ->
+                    if (idx in cur.hiddenStrokeIndices || stroke.dots.size <= 2) {
+                        stroke
+                    } else {
+                        val res =
+                            StrokeSimplifier.simplify(
+                                rawDots = stroke.dots,
+                                tolerance = safeTolerance,
+                                runStage1Prefilter = true,
+                            )
+                        if (res.dots.size >= 2 && res.dots.size < stroke.dots.size) {
+                            optimizedCount++
+                            removedPoints += stroke.dots.size - res.dots.size
+                            stroke.copy(dots = res.dots)
+                        } else {
+                            stroke
+                        }
+                    }
+                }
+
+            if (removedPoints == 0) {
+                return@update cur.copy(message = "All visible strokes are already optimal")
+            }
+
+            val validSelected =
+                cur.selectedStrokeIndices.filter { it in updatedStrokes.indices && it !in cur.hiddenStrokeIndices }.toSet()
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = updatedStrokes,
+                    selectedStrokeIndices = validSelected,
+                    selectedNodeIndex = null,
+                    activeStrokeRawDots = null,
+                    simplifyTolerance = 0.0,
+                    lastSimplifyError = 0.0,
+                )
+            nextCharacter = built
+            nextState.copy(message = "Optimized $optimizedCount stroke(s) (-$removedPoints pts)")
         }
         nextCharacter?.let {
             markUserInteracted()
