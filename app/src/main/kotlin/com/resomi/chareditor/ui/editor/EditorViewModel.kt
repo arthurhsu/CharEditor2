@@ -29,6 +29,14 @@ class EditorViewModel(
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
+    fun updateViewport(transform: (CanvasViewport) -> CanvasViewport) {
+        _uiState.update { state -> state.copy(viewport = transform(state.viewport).clamped()) }
+    }
+
+    fun resetViewport() {
+        _uiState.update { it.copy(viewport = CanvasViewport()) }
+    }
+
     /**
      * Simplifies a finger/mouse stroke synchronously on release and records a unified Undo snapshot.
      */
