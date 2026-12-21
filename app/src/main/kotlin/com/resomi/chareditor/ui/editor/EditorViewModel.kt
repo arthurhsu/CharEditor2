@@ -1123,6 +1123,144 @@ class EditorViewModel(
         }
     }
 
+    /**
+     * Toggles the currently open character between `DRAFT` and `READY_TO_PUBLISH`,
+     * enforcing the Single-Active-PR Guard and rejecting empty 0-stroke drafts.
+     */
+    fun toggleCurrentReady() {
+        markUserInteracted()
+        viewModelScope.launch {
+            dbMutex.withLock {
+                val cur = _uiState.value
+                val code = cur.character.code
+                val text = cur.character.text
+                if (cur.charStatus == CharStatus.PR_OPEN) {
+                    _uiState.update { it.copy(message = "$text ($code) already belongs to an open PR") }
+                    return@withLock
+                }
+                if (cur.charStatus == CharStatus.PUBLISHED && !cur.hasLocalEdits) {
+                    _uiState.update { it.copy(message = "Edit $text ($code) locally before marking it ready") }
+                    return@withLock
+                }
+                val targetReady = cur.charStatus != CharStatus.READY_TO_PUBLISH
+                if (targetReady && cur.character.glyphs.none { it.strokes.isNotEmpty() }) {
+                    _uiState.update { it.copy(message = "Draw at least one stroke before marking $text ($code) ready") }
+                    return@withLock
+                }
+                val flushedSnapshot =
+                    if (targetReady && cur.hasLocalEdits) {
+                        val snapshot = cur.character
+                        if (!flushCurrentLocked()) return@withLock
+                        snapshot
+                    } else {
+                        null
+                    }
+                setDraftReadyLocked(
+                    code = code,
+                    label = "$text ($code)",
+                    ready = targetReady,
+                    flushedCharacter = flushedSnapshot,
+                )
+            }
+        }
+    }
+
+    fun setDraftReady(
+        code: String,
+        ready: Boolean,
+    ) {
+        markUserInteracted()
+        val normalized = code.trim().uppercase()
+        viewModelScope.launch {
+            dbMutex.withLock {
+                val cur = _uiState.value
+                val flushedSnapshot =
+                    if (ready && cur.character.code == normalized && cur.hasLocalEdits) {
+                        val snapshot = cur.character
+                        if (!flushCurrentLocked()) return@withLock
+                        snapshot
+                    } else {
+                        null
+                    }
+                if (ready) {
+                    val loaded =
+                        try {
+                            withContext(ioDispatcher) { draftRepository.loadDraft(normalized) }
+                        } catch (e: CorruptedDraftException) {
+                            _uiState.update {
+                                it.copy(message = "Stored draft for $normalized is corrupted; delete it to recover")
+                            }
+                            return@withLock
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            _uiState.update { it.copy(message = "Queue update failed: ${e.message ?: "storage error"}") }
+                            return@withLock
+                        }
+                    if (loaded == null || loaded.glyphs.none { it.strokes.isNotEmpty() }) {
+                        _uiState.update {
+                            it.copy(message = "Draw at least one stroke before marking $normalized ready")
+                        }
+                        return@withLock
+                    }
+                }
+                setDraftReadyLocked(
+                    code = normalized,
+                    label = normalized,
+                    ready = ready,
+                    flushedCharacter = flushedSnapshot,
+                )
+            }
+        }
+    }
+
+    private suspend fun setDraftReadyLocked(
+        code: String,
+        label: String,
+        ready: Boolean,
+        flushedCharacter: Character?,
+    ) {
+        val updated =
+            try {
+                withContext(ioDispatcher) { draftRepository.setReadyToPublish(code, ready) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(message = "Queue update failed: ${e.message ?: "storage error"}") }
+                return
+            }
+        if (!updated) {
+            val msg =
+                if (ready) {
+                    "Cannot mark $label ready while it belongs to an active PR or is unsaved"
+                } else {
+                    "Cannot unmark $label from the PR queue"
+                }
+            _uiState.update { it.copy(message = msg) }
+            return
+        }
+        val notice = if (ready) "Marked $label ready for PR" else "Moved $label back to Draft"
+        _uiState.update { cur ->
+            val viewingUneditedRemote = cur.charStatus == CharStatus.PUBLISHED && !cur.hasLocalEdits
+            if (cur.character.code == code && !viewingUneditedRemote) {
+                val clearedLocalEdits =
+                    if (flushedCharacter != null && cur.character == flushedCharacter) {
+                        false
+                    } else {
+                        cur.hasLocalEdits
+                    }
+                cur.copy(
+                    charStatus = if (ready) CharStatus.READY_TO_PUBLISH else CharStatus.DRAFT,
+                    isPersistedDraft = true,
+                    hasLocalEdits = clearedLocalEdits,
+                    message = notice,
+                )
+            } else {
+                cur.copy(message = notice)
+            }
+        }
+    }
+
     fun importWordList(rawText: String) {
         val repo = wordPriorityRepository ?: return
         viewModelScope.launch {
@@ -1410,16 +1548,17 @@ class EditorViewModel(
         _uiState.update { it.copy(message = null) }
     }
 
-    private suspend fun flushCurrentLocked() {
+    private suspend fun flushCurrentLocked(): Boolean {
         val state = _uiState.value
-        if (state.hasLocalEdits) {
-            try {
-                withContext(NonCancellable + ioDispatcher) {
-                    draftRepository.saveDraft(state.character)
-                }
-            } catch (e: Exception) {
-                _uiState.update { it.copy(message = "Auto-save failed: ${e.message ?: "storage error"}") }
+        if (!state.hasLocalEdits) return true
+        return try {
+            withContext(NonCancellable + ioDispatcher) {
+                draftRepository.saveDraft(state.character)
             }
+            true
+        } catch (e: Exception) {
+            _uiState.update { it.copy(message = "Auto-save failed: ${e.message ?: "storage error"}") }
+            false
         }
     }
 

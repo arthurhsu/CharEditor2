@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.resomi.chareditor.ui.browser.BrowserCallbacks
+import com.resomi.chareditor.ui.browser.PublishQueueCallbacks
 import com.resomi.chareditor.ui.editor.EditorScreen
 import com.resomi.chareditor.ui.editor.EditorViewModel
 import com.resomi.chareditor.ui.settings.SettingsCallbacks
@@ -106,6 +107,11 @@ class MainActivity : ComponentActivity() {
                             onClearPat = editorViewModel::clearGitHubPat,
                             onTestPat = editorViewModel::testGitHubPat,
                             onClearPatDiagnostic = editorViewModel::clearPatDiagnostic,
+                        ),
+                    publishQueueCallbacks =
+                        PublishQueueCallbacks(
+                            onToggleCurrentReady = editorViewModel::toggleCurrentReady,
+                            onSetDraftReady = editorViewModel::setDraftReady,
                         ),
                 )
             }
