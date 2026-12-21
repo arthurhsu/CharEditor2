@@ -1,0 +1,112 @@
+package com.resomi.chareditor.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Upsert
+import com.resomi.chareditor.domain.model.CharStatus
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface DraftDao {
+    @Query("SELECT * FROM drafts ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<DraftEntity>>
+
+    @Query("SELECT COUNT(*) FROM drafts WHERE status = :readyStatus")
+    fun observeReadyCount(readyStatus: CharStatus = CharStatus.READY_TO_PUBLISH): Flow<Int>
+
+    @Query("SELECT * FROM drafts WHERE code = :code")
+    suspend fun getByCode(code: String): DraftEntity?
+
+    @Upsert
+    suspend fun upsert(draft: DraftEntity)
+
+    @Query("DELETE FROM drafts WHERE code = :code")
+    suspend fun deleteByCode(code: String)
+}
+
+@Dao
+interface CachedCharDao {
+    @Query("SELECT COUNT(*) FROM cached_chars WHERE tagsCsv IS NOT NULL")
+    fun observeIndexedCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM cached_chars")
+    fun observeTotalCount(): Flow<Int>
+
+    @Query("SELECT * FROM cached_chars WHERE code = :code")
+    suspend fun getByCode(code: String): CachedCharEntity?
+
+    @Upsert
+    suspend fun upsertAll(items: List<CachedCharEntity>)
+}
+
+@Dao
+interface WordPriorityDao {
+    @Query("SELECT * FROM word_priorities ORDER BY priorityRank ASC")
+    fun observeAllOrdered(): Flow<List<WordPriorityEntity>>
+
+    @Query("SELECT COUNT(*) FROM word_priorities")
+    suspend fun count(): Int
+
+    @Query("DELETE FROM word_priorities")
+    suspend fun clearAll()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<WordPriorityEntity>)
+
+    @Transaction
+    suspend fun replaceAll(items: List<WordPriorityEntity>) {
+        clearAll()
+        if (items.isNotEmpty()) {
+            insertAll(items)
+        }
+    }
+}
+
+@Dao
+interface PrBatchDao {
+    @Query(
+        """
+        SELECT b.* FROM pr_batches b
+        INNER JOIN pr_batch_items i ON b.batchId = i.batchId
+        WHERE i.code = :code AND b.status IN (:activeStatuses)
+        ORDER BY b.createdAt DESC, b.batchId DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun getActiveBatchForCode(
+        code: String,
+        activeStatuses: List<PrBatchStatus> = listOf(PrBatchStatus.CREATING, PrBatchStatus.OPEN),
+    ): PrBatchEntity?
+
+    @Query("SELECT * FROM pr_batch_items WHERE batchId = :batchId AND cleanupStatus = :pending")
+    suspend fun getPendingCleanupItems(
+        batchId: Long,
+        pending: CleanupStatus = CleanupStatus.PENDING,
+    ): List<PrBatchItemEntity>
+
+    @Insert
+    suspend fun insertBatch(batch: PrBatchEntity): Long
+
+    @Insert
+    suspend fun insertItems(items: List<PrBatchItemEntity>)
+
+    @Query("UPDATE pr_batches SET status = :status, prNumber = COALESCE(:prNumber, prNumber) WHERE batchId = :batchId")
+    suspend fun updateBatchStatus(
+        batchId: Long,
+        status: PrBatchStatus,
+        prNumber: Int? = null,
+    )
+
+    @Query("UPDATE pr_batch_items SET cleanupStatus = :cleanupStatus WHERE batchId = :batchId AND code = :code")
+    suspend fun updateItemCleanupStatus(
+        batchId: Long,
+        code: String,
+        cleanupStatus: CleanupStatus,
+    )
+
+    @Query("DELETE FROM pr_batches WHERE batchId = :batchId")
+    suspend fun deleteBatchById(batchId: Long)
+}
