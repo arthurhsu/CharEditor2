@@ -97,6 +97,7 @@ fun MagnifierLoupe(
     selectedNodeIndex: Int?,
     guides: GuideConfig,
     modifier: Modifier = Modifier,
+    hiddenStrokeIndices: Set<Int> = emptySet(),
 ) {
     val reusablePath = remember { Path() }
     val shape = RoundedCornerShape(14.dp)
@@ -127,8 +128,9 @@ fun MagnifierLoupe(
                         inkColor = StudioPalette.InkLight,
                         reusablePath = reusablePath,
                         selectedStrokeIndices = if (selectedStrokeIndex != null) setOf(selectedStrokeIndex) else emptySet(),
+                        hiddenStrokeIndices = hiddenStrokeIndices,
                     )
-                    if (selectedStrokeIndex != null) {
+                    if (selectedStrokeIndex != null && selectedStrokeIndex !in hiddenStrokeIndices) {
                         strokes.getOrNull(selectedStrokeIndex)?.let { selected ->
                             drawStrokeNodes(
                                 stroke = selected,

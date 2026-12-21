@@ -24,6 +24,7 @@ import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.data.repository.WordPriorityRepository
 import com.resomi.chareditor.domain.codec.CharacterJsonCodec
 import com.resomi.chareditor.domain.history.EditorSnapshot
+import com.resomi.chareditor.domain.math.StrokeOrderMath
 import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.math.TransformMath
 import com.resomi.chareditor.domain.model.CharStatus
@@ -245,6 +246,7 @@ class EditorViewModel(
             cur.copy(
                 history = cur.history.withActiveGlyphIndex(index),
                 selectedStrokeIndices = emptySet(),
+                hiddenStrokeIndices = emptySet(),
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
                 activeTransform = null,
@@ -269,6 +271,7 @@ class EditorViewModel(
                 history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = nextIdx)),
                 hasLocalEdits = true,
                 selectedStrokeIndices = emptySet(),
+                hiddenStrokeIndices = emptySet(),
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
                 activeTransform = null,
@@ -299,6 +302,7 @@ class EditorViewModel(
                 history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = nextIdx)),
                 hasLocalEdits = true,
                 selectedStrokeIndices = emptySet(),
+                hiddenStrokeIndices = emptySet(),
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
                 activeTransform = null,
@@ -332,6 +336,7 @@ class EditorViewModel(
                 history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = nextIdx)),
                 hasLocalEdits = true,
                 selectedStrokeIndices = emptySet(),
+                hiddenStrokeIndices = emptySet(),
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
                 activeTransform = null,
@@ -351,13 +356,17 @@ class EditorViewModel(
     fun selectTool(tool: EditorTool) {
         _uiState.update { state ->
             val strokes = state.activeGlyph.strokes
-            val validExisting = state.selectedStrokeIndices.filter { it in strokes.indices }.toSet()
+            val validHidden = state.hiddenStrokeIndices.filter { it in strokes.indices }.toSet()
+            val validExisting =
+                state.selectedStrokeIndices.filter { it in strokes.indices && it !in validHidden }.toSet()
             val nextSelection =
                 when (tool) {
                     EditorTool.DRAW -> validExisting.singleOrNull()?.let(::setOf).orEmpty()
                     EditorTool.SELECT -> validExisting
                     EditorTool.NODES -> {
-                        val single = validExisting.firstOrNull() ?: strokes.indices.lastOrNull()
+                        val single =
+                            validExisting.firstOrNull()
+                                ?: strokes.indices.lastOrNull { it !in validHidden }
                         if (single != null) setOf(single) else emptySet()
                     }
                 }
@@ -366,6 +375,7 @@ class EditorViewModel(
             state.copy(
                 activeTool = tool,
                 selectedStrokeIndices = nextSelection,
+                hiddenStrokeIndices = validHidden,
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
                 activeTransform = null,
@@ -384,7 +394,7 @@ class EditorViewModel(
     ) {
         _uiState.update { state ->
             val strokes = state.activeGlyph.strokes
-            val validStroke = strokeIndex?.takeIf { it in strokes.indices }
+            val validStroke = strokeIndex?.takeIf { it in strokes.indices && it !in state.hiddenStrokeIndices }
             val validNode =
                 if (validStroke != null && nodeIndex != null && nodeIndex in strokes[validStroke].dots.indices) {
                     nodeIndex
@@ -406,13 +416,122 @@ class EditorViewModel(
         }
     }
 
+    /**
+     * Selects [strokeIndex] from the Stroke List panel, automatically unhiding it if hidden.
+     */
+    fun selectStrokeFromList(strokeIndex: Int) {
+        _uiState.update { state ->
+            if (state.isTransientEditActive) return@update state
+            val strokes = state.activeGlyph.strokes
+            if (strokeIndex !in strokes.indices) return@update state
+            val keepRaw = state.activeStrokeRawDots?.takeIf { it.first == strokeIndex }
+            state.copy(
+                selectedStrokeIndices = setOf(strokeIndex),
+                hiddenStrokeIndices = state.hiddenStrokeIndices - strokeIndex,
+                selectedNodeIndex = null,
+                activeNodeDrag = null,
+                activeTransform = null,
+                liveDragStrokes = null,
+                activeStrokeRawDots = keepRaw,
+                simplifyTolerance = if (keepRaw != null) state.simplifyTolerance else 0.0,
+                lastSimplifyError = if (keepRaw != null) state.lastSimplifyError else 0.0,
+                simplifyPreview = null,
+            )
+        }
+    }
+
+    /**
+     * Toggles ephemeral visibility of [strokeIndex] (never persisted to JSON).
+     * Hiding a selected stroke removes it from the active selection so invisible handles never linger.
+     */
+    fun toggleStrokeVisibility(strokeIndex: Int) {
+        _uiState.update { state ->
+            if (state.isTransientEditActive) return@update state
+            val strokes = state.activeGlyph.strokes
+            if (strokeIndex !in strokes.indices) return@update state
+            val hiding = strokeIndex !in state.hiddenStrokeIndices
+            val nextHidden =
+                if (hiding) state.hiddenStrokeIndices + strokeIndex else state.hiddenStrokeIndices - strokeIndex
+            val nextSelected =
+                if (hiding) state.selectedStrokeIndices - strokeIndex else state.selectedStrokeIndices
+            val nextSingle = nextSelected.singleOrNull()
+            val keepNode =
+                if (nextSingle != null && nextSelected == state.selectedStrokeIndices) state.selectedNodeIndex else null
+            val keepRaw = state.activeStrokeRawDots?.takeIf { it.first == nextSingle }
+            state.copy(
+                hiddenStrokeIndices = nextHidden,
+                selectedStrokeIndices = nextSelected,
+                selectedNodeIndex = keepNode,
+                activeStrokeRawDots = keepRaw,
+                simplifyTolerance = if (keepRaw != null) state.simplifyTolerance else 0.0,
+                lastSimplifyError = if (keepRaw != null) state.lastSimplifyError else 0.0,
+            )
+        }
+    }
+
+    fun showAllStrokes() {
+        _uiState.update { state ->
+            if (state.isTransientEditActive || state.hiddenStrokeIndices.isEmpty()) return@update state
+            state.copy(hiddenStrokeIndices = emptySet())
+        }
+    }
+
+    /**
+     * Reorders stroke [fromIndex] to [toIndex] in the active glyph as a single Undo snapshot,
+     * remapping selected and hidden stroke indices cleanly.
+     */
+    fun moveStroke(
+        fromIndex: Int,
+        toIndex: Int,
+    ) {
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            if (cur.isTransientEditActive) return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            if (fromIndex == toIndex || fromIndex !in baseStrokes.indices || toIndex !in baseStrokes.indices) {
+                return@update cur
+            }
+            val mutable = baseStrokes.toMutableList()
+            val moved = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, moved)
+
+            val remappedSelected =
+                StrokeOrderMath.remapIndexSetAfterMove(cur.selectedStrokeIndices, fromIndex, toIndex, mutable.size)
+            val remappedHidden =
+                StrokeOrderMath.remapIndexSetAfterMove(cur.hiddenStrokeIndices, fromIndex, toIndex, mutable.size)
+            val remappedRaw =
+                cur.activeStrokeRawDots?.let { (idx, dots) ->
+                    val newIdx = StrokeOrderMath.remapIndexAfterMove(idx, fromIndex, toIndex)
+                    if (newIdx == remappedSelected.singleOrNull()) newIdx to dots else null
+                }
+            val keptNode = if (remappedSelected.size == 1) cur.selectedNodeIndex else null
+
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = mutable,
+                    selectedStrokeIndices = remappedSelected,
+                    selectedNodeIndex = keptNode,
+                    activeStrokeRawDots = remappedRaw,
+                    simplifyTolerance = if (remappedRaw != null) cur.simplifyTolerance else 0.0,
+                    lastSimplifyError = if (remappedRaw != null) cur.lastSimplifyError else 0.0,
+                )
+            nextCharacter = built
+            nextState.copy(hiddenStrokeIndices = remappedHidden)
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
     fun toggleStrokeSelection(
         strokeIndex: Int,
         additive: Boolean,
     ) {
         _uiState.update { state ->
             val strokes = state.activeGlyph.strokes
-            if (strokeIndex !in strokes.indices) return@update state
+            if (strokeIndex !in strokes.indices || strokeIndex in state.hiddenStrokeIndices) return@update state
             val nextSelection =
                 if (additive) {
                     if (strokeIndex in state.selectedStrokeIndices) {
@@ -443,7 +562,10 @@ class EditorViewModel(
         _uiState.update { cur ->
             if (cur.activeTool != EditorTool.SELECT) return@update cur
             val baseStrokes = cur.activeGlyph.strokes
-            val validIndices = cur.selectedStrokeIndices.filter { it in baseStrokes.indices }.toSet()
+            val validIndices =
+                cur.selectedStrokeIndices
+                    .filter { it in baseStrokes.indices && it !in cur.hiddenStrokeIndices }
+                    .toSet()
             if (validIndices.isEmpty()) return@update cur
             val bounds = TransformMath.boundingBox(validIndices.map { baseStrokes[it] }) ?: return@update cur
             cur.copy(
@@ -511,6 +633,7 @@ class EditorViewModel(
         val safeTolerance = tolerance.coerceIn(0.0, MAX_SIMPLIFY_TOLERANCE)
         _uiState.update { cur ->
             val sIdx = cur.selectedStrokeIndex ?: return@update cur
+            if (sIdx in cur.hiddenStrokeIndices) return@update cur
             val stroke = cur.activeGlyph.strokes.getOrNull(sIdx) ?: return@update cur
             val baseline =
                 cur.simplifyPreview?.takeIf { it.strokeIndex == sIdx }?.baselineDots
@@ -596,6 +719,7 @@ class EditorViewModel(
         _uiState.update { cur ->
             nextCharacter = null
             val sIdx = cur.selectedStrokeIndex ?: return@update cur
+            if (sIdx in cur.hiddenStrokeIndices) return@update cur
             val baseStrokes = cur.activeGlyph.strokes
             if (sIdx !in baseStrokes.indices) return@update cur
             val pruned = StrokeSimplifier.pruneSafestPoint(baseStrokes[sIdx].dots) ?: return@update cur
@@ -635,7 +759,10 @@ class EditorViewModel(
         _uiState.update { cur ->
             nextCharacter = null
             val baseStrokes = cur.activeGlyph.strokes
-            val validIndices = cur.selectedStrokeIndices.filter { it in baseStrokes.indices }.sorted()
+            val validIndices =
+                cur.selectedStrokeIndices
+                    .filter { it in baseStrokes.indices && it !in cur.hiddenStrokeIndices }
+                    .sorted()
             if (validIndices.isEmpty()) return@update cur
 
             val updatedStrokes: List<Stroke>
@@ -691,7 +818,7 @@ class EditorViewModel(
         _uiState.update { cur ->
             if (cur.activeTool != EditorTool.NODES) return@update cur
             val baseStrokes = cur.activeGlyph.strokes
-            if (strokeIndex !in baseStrokes.indices) return@update cur
+            if (strokeIndex !in baseStrokes.indices || strokeIndex in cur.hiddenStrokeIndices) return@update cur
             if (dotIndex !in baseStrokes[strokeIndex].dots.indices) return@update cur
             cur.copy(
                 selectedStrokeIndices = setOf(strokeIndex),
@@ -791,7 +918,7 @@ class EditorViewModel(
         _uiState.update { cur ->
             nextCharacter = null
             val baseStrokes = cur.activeGlyph.strokes
-            if (strokeIndex !in baseStrokes.indices) return@update cur
+            if (strokeIndex !in baseStrokes.indices || strokeIndex in cur.hiddenStrokeIndices) return@update cur
             val baseDots = baseStrokes[strokeIndex].dots
             val safeInsert = insertIndex.coerceIn(0, baseDots.size)
             val updatedDots = baseDots.toMutableList().apply { add(safeInsert, clamped) }
@@ -819,15 +946,20 @@ class EditorViewModel(
         _uiState.update { cur ->
             nextCharacter = null
             val baseStrokes = cur.activeGlyph.strokes
-            val validIndices = cur.selectedStrokeIndices.filter { it in baseStrokes.indices }.toSet()
+            val validIndices =
+                cur.selectedStrokeIndices
+                    .filter { it in baseStrokes.indices && it !in cur.hiddenStrokeIndices }
+                    .toSet()
             if (validIndices.isEmpty()) return@update cur
 
             val updatedStrokes: List<Stroke>
             val nextSelectedIndices: Set<Int>
             val nextSelectedNode: Int?
+            val nextHiddenIndices: Set<Int>
 
             if (validIndices.size > 1) {
                 updatedStrokes = baseStrokes.filterIndexed { idx, _ -> idx !in validIndices }
+                nextHiddenIndices = StrokeOrderMath.remapIndexSetAfterRemoval(cur.hiddenStrokeIndices, validIndices)
                 nextSelectedIndices = emptySet()
                 nextSelectedNode = null
             } else {
@@ -837,8 +969,15 @@ class EditorViewModel(
 
                 if (cur.deletesWholeStrokeOnDelete || nIdx == null || nIdx !in stroke.dots.indices) {
                     updatedStrokes = baseStrokes.filterIndexed { idx, _ -> idx != sIdx }
+                    nextHiddenIndices =
+                        StrokeOrderMath.remapIndexSetAfterRemoval(cur.hiddenStrokeIndices, setOf(sIdx))
+                    val visibleCandidates = updatedStrokes.indices.filter { it !in nextHiddenIndices }
                     val fallback =
-                        if (updatedStrokes.isEmpty()) null else sIdx.coerceAtMost(updatedStrokes.lastIndex)
+                        if (visibleCandidates.isEmpty()) {
+                            null
+                        } else {
+                            visibleCandidates.firstOrNull { it >= sIdx } ?: visibleCandidates.last()
+                        }
                     nextSelectedIndices =
                         if (cur.activeTool == EditorTool.NODES && fallback != null) setOf(fallback) else emptySet()
                     nextSelectedNode = null
@@ -848,6 +987,7 @@ class EditorViewModel(
                         baseStrokes.mapIndexed { idx, s ->
                             if (idx == sIdx) s.copy(dots = remainingDots) else s
                         }
+                    nextHiddenIndices = cur.hiddenStrokeIndices
                     nextSelectedIndices = setOf(sIdx)
                     nextSelectedNode = nIdx.coerceAtMost(remainingDots.lastIndex)
                 }
@@ -860,7 +1000,7 @@ class EditorViewModel(
                     selectedNodeIndex = nextSelectedNode,
                 )
             nextCharacter = built
-            nextState
+            nextState.copy(hiddenStrokeIndices = nextHiddenIndices)
         }
         nextCharacter?.let {
             markUserInteracted()
@@ -2178,6 +2318,7 @@ class EditorViewModel(
                 isPersistedDraft = if (isRemoteView) false else (isPersisted || entity != null),
                 hasLocalEdits = false,
                 selectedStrokeIndices = emptySet(),
+                hiddenStrokeIndices = emptySet(),
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
                 activeTransform = null,
@@ -2252,6 +2393,7 @@ class EditorViewModel(
             }
         return copy(
             selectedStrokeIndices = validIndices,
+            hiddenStrokeIndices = emptySet(),
             selectedNodeIndex = validNode,
             activeNodeDrag = null,
             activeTransform = null,

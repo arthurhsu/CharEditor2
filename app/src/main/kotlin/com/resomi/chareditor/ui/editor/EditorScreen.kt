@@ -60,6 +60,8 @@ import com.resomi.chareditor.ui.panels.GlyphVariantBar
 import com.resomi.chareditor.ui.panels.NudgePad
 import com.resomi.chareditor.ui.panels.PreviewStrip
 import com.resomi.chareditor.ui.panels.SimplifyBar
+import com.resomi.chareditor.ui.panels.StrokeListCallbacks
+import com.resomi.chareditor.ui.panels.StrokeListPanel
 import com.resomi.chareditor.ui.panels.TagPanel
 import com.resomi.chareditor.ui.settings.DriveConflictDialog
 import com.resomi.chareditor.ui.settings.DriveSyncCallbacks
@@ -119,6 +121,7 @@ fun EditorScreen(
     settingsCallbacks: SettingsCallbacks = SettingsCallbacks(),
     publishQueueCallbacks: PublishQueueCallbacks = PublishQueueCallbacks(),
     driveSyncCallbacks: DriveSyncCallbacks = DriveSyncCallbacks(),
+    strokeListCallbacks: StrokeListCallbacks = StrokeListCallbacks(),
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val rootFocusRequester = remember { FocusRequester() }
@@ -221,6 +224,7 @@ fun EditorScreen(
                     CenterCanvasStage(
                         uiState = uiState,
                         panelVisible = panelVisible,
+                        highlightSelectionInDrawMode = panelVisible && rightPanelTab == RightPanelTab.STROKES,
                         isSpacePanPressed = isSpacePanPressed,
                         onUpdateViewport = onUpdateViewport,
                         onResetViewport = onResetViewport,
@@ -237,6 +241,7 @@ fun EditorScreen(
                         onCancelNodeDrag = onCancelNodeDrag,
                         onInsertNodeOnCurve = onInsertNodeOnCurve,
                         onDeleteSelectedNodeOrStroke = onDeleteSelectedNodeOrStroke,
+                        onShowAllStrokes = strokeListCallbacks.onShowAllStrokes,
                         onToggleRightPanel = togglePanel,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -263,6 +268,7 @@ fun EditorScreen(
                             onOpenDraft = onOpenDraft,
                             onDeleteDraft = onDeleteDraft,
                             browserCallbacks = browserCallbacks,
+                            strokeListCallbacks = strokeListCallbacks,
                             onBrowserSearchFocusChanged = { isBrowserSearchFocused = it },
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -298,6 +304,7 @@ fun EditorScreen(
                             onOpenDraft = onOpenDraft,
                             onDeleteDraft = onDeleteDraft,
                             browserCallbacks = browserCallbacks,
+                            strokeListCallbacks = strokeListCallbacks,
                             onBrowserSearchFocusChanged = { isBrowserSearchFocused = it },
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -585,6 +592,7 @@ private fun GuideCheckboxRow(
 private fun CenterCanvasStage(
     uiState: EditorUiState,
     panelVisible: Boolean,
+    highlightSelectionInDrawMode: Boolean,
     isSpacePanPressed: Boolean,
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
     onResetViewport: () -> Unit,
@@ -601,6 +609,7 @@ private fun CenterCanvasStage(
     onCancelNodeDrag: () -> Unit,
     onInsertNodeOnCurve: (Int, Int, Pt) -> Unit,
     onDeleteSelectedNodeOrStroke: () -> Unit,
+    onShowAllStrokes: () -> Unit,
     onToggleRightPanel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -625,6 +634,14 @@ private fun CenterCanvasStage(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (uiState.hiddenStrokeIndices.isNotEmpty()) {
+                    TextButton(
+                        onClick = onShowAllStrokes,
+                        enabled = !uiState.isTransientEditActive,
+                    ) {
+                        Text("${uiState.hiddenStrokeIndices.size} hidden")
+                    }
+                }
                 TextButton(
                     onClick = onResetViewport,
                     enabled = uiState.viewport.zoom > 1.01f,
@@ -680,6 +697,8 @@ private fun CenterCanvasStage(
                 onCommitNodeDrag = onCommitNodeDrag,
                 onCancelNodeDrag = onCancelNodeDrag,
                 onInsertNodeOnCurve = onInsertNodeOnCurve,
+                hiddenStrokeIndices = uiState.hiddenStrokeIndices,
+                alwaysHighlightSelection = highlightSelectionInDrawMode,
                 modifier = Modifier.size(stageSide),
             )
         }
@@ -784,6 +803,7 @@ private fun RightStudioPanel(
     onOpenDraft: (String) -> Unit,
     onDeleteDraft: (String) -> Unit,
     browserCallbacks: BrowserCallbacks,
+    strokeListCallbacks: StrokeListCallbacks,
     onBrowserSearchFocusChanged: (Boolean) -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
@@ -819,16 +839,22 @@ private fun RightStudioPanel(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                RailToolButton(
+                PanelTabButton(
                     label = "Inspect",
                     selected = activeTab == RightPanelTab.INSPECT,
                     onClick = { onSelectTab(RightPanelTab.INSPECT) },
                     modifier = Modifier.weight(1f),
                 )
-                RailToolButton(
+                PanelTabButton(
+                    label = "Strokes",
+                    selected = activeTab == RightPanelTab.STROKES,
+                    onClick = { onSelectTab(RightPanelTab.STROKES) },
+                    modifier = Modifier.weight(1f),
+                )
+                PanelTabButton(
                     label = "Browser",
                     selected = activeTab == RightPanelTab.BROWSER,
                     onClick = { onSelectTab(RightPanelTab.BROWSER) },
@@ -941,6 +967,16 @@ private fun RightStudioPanel(
                             }
                         }
                     }
+                RightPanelTab.STROKES ->
+                    StrokeListPanel(
+                        strokes = uiState.displayStrokes,
+                        selectedStrokeIndices = uiState.selectedStrokeIndices,
+                        hiddenStrokeIndices = uiState.hiddenStrokeIndices,
+                        darkBackground = uiState.darkPreviewBackground,
+                        enabled = !uiState.isTransientEditActive,
+                        callbacks = strokeListCallbacks,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
                 RightPanelTab.BROWSER ->
                     CharacterBrowserPanel(
                         browserState = uiState.browser,
@@ -957,6 +993,45 @@ private fun RightStudioPanel(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
             }
+        }
+    }
+}
+
+@Composable
+private fun PanelTabButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val padding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+    if (selected) {
+        Button(
+            onClick = onClick,
+            contentPadding = padding,
+            modifier = modifier,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            contentPadding = padding,
+            modifier = modifier,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

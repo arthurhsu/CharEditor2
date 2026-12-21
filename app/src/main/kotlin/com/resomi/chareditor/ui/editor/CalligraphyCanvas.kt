@@ -74,8 +74,11 @@ fun CalligraphyCanvas(
     onCancelNodeDrag: () -> Unit,
     onInsertNodeOnCurve: (Int, Int, Pt) -> Unit,
     modifier: Modifier = Modifier,
+    hiddenStrokeIndices: Set<Int> = emptySet(),
+    alwaysHighlightSelection: Boolean = false,
 ) {
     val latestStrokes by rememberUpdatedState(strokes)
+    val latestHiddenStrokeIndices by rememberUpdatedState(hiddenStrokeIndices)
     val latestTool by rememberUpdatedState(activeTool)
     val latestSelectedStroke by rememberUpdatedState(selectedStrokeIndices.singleOrNull())
     val latestSelectedBounds by rememberUpdatedState(selectedStrokesBounds)
@@ -230,6 +233,7 @@ fun CalligraphyCanvas(
                                         y = exact.y,
                                         nodeHitRadius = hitRadius,
                                         curveHitRadius = hitRadius,
+                                        excludedStrokeIndices = latestHiddenStrokeIndices,
                                     )
                                 tappedStrokeIdx = (strokeHit as? NodeEditHit.OtherStroke)?.strokeIndex
                             } else if (toolAtDown == EditorTool.NODES && isPrimaryAllowed && sideAtDown > 0f) {
@@ -248,6 +252,7 @@ fun CalligraphyCanvas(
                                         nodeHitRadius = hitRadius,
                                         curveHitRadius = hitRadius,
                                         minInsertClearance = scaledClearance,
+                                        excludedStrokeIndices = latestHiddenStrokeIndices,
                                     )
                                 pendingNodeHit = hit
                                 if (hit is NodeEditHit.ExistingNode) {
@@ -531,8 +536,8 @@ fun CalligraphyCanvas(
                 drawGhostStroke(ghostGeometry = cachedGhost, reusablePath = reusablePath)
             }
             val highlighted =
-                if (activeTool == EditorTool.NODES || activeTool == EditorTool.SELECT) {
-                    selectedStrokeIndices
+                if (activeTool == EditorTool.NODES || activeTool == EditorTool.SELECT || alwaysHighlightSelection) {
+                    selectedStrokeIndices - hiddenStrokeIndices
                 } else {
                     emptySet()
                 }
@@ -541,6 +546,7 @@ fun CalligraphyCanvas(
                 inkColor = StudioPalette.InkLight,
                 reusablePath = reusablePath,
                 selectedStrokeIndices = highlighted,
+                hiddenStrokeIndices = hiddenStrokeIndices,
                 inProgressDots = inProgressDots,
             )
             if (activeTool == EditorTool.SELECT && selectedStrokesBounds != null) {
@@ -548,7 +554,7 @@ fun CalligraphyCanvas(
             }
             if (activeTool == EditorTool.NODES) {
                 val singleIdx = selectedStrokeIndices.singleOrNull()
-                if (singleIdx != null) {
+                if (singleIdx != null && singleIdx !in hiddenStrokeIndices) {
                     strokes.getOrNull(singleIdx)?.let { selected ->
                         drawStrokeNodes(
                             stroke = selected,
@@ -562,7 +568,12 @@ fun CalligraphyCanvas(
 
         val activeLoupe = loupeState
         val singleSelectedIdx = selectedStrokeIndices.singleOrNull()
-        if (activeLoupe != null && activeTool == EditorTool.NODES && isNodeDragActive && singleSelectedIdx != null) {
+        if (activeLoupe != null &&
+            activeTool == EditorTool.NODES &&
+            isNodeDragActive &&
+            singleSelectedIdx != null &&
+            singleSelectedIdx !in hiddenStrokeIndices
+        ) {
             MagnifierLoupe(
                 loupeState = activeLoupe,
                 stageSizePx = stageSizePx,
@@ -572,6 +583,7 @@ fun CalligraphyCanvas(
                 selectedStrokeIndex = singleSelectedIdx,
                 selectedNodeIndex = selectedNodeIndex,
                 guides = guides,
+                hiddenStrokeIndices = hiddenStrokeIndices,
                 modifier =
                     Modifier
                         .align(if (activeLoupe.placeOnRight) Alignment.TopEnd else Alignment.TopStart)
