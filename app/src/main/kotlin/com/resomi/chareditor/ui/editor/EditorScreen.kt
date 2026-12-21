@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.ui.browser.OpenCharDialog
+import com.resomi.chareditor.ui.panels.NudgePad
 import com.resomi.chareditor.ui.panels.PreviewStrip
 import com.resomi.chareditor.ui.panels.SimplifyBar
 import kotlin.math.roundToInt
@@ -75,6 +76,7 @@ fun EditorScreen(
     onCommitSimplify: () -> Unit,
     onCancelSimplify: () -> Unit,
     onPruneSafestPoint: () -> Unit,
+    onNudgeSelection: (Int, Int) -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onTogglePreviewBackground: () -> Unit,
     onToggleRightPanel: (Boolean?) -> Unit,
@@ -152,6 +154,7 @@ fun EditorScreen(
                             onCommitSimplify = onCommitSimplify,
                             onCancelSimplify = onCancelSimplify,
                             onPruneSafestPoint = onPruneSafestPoint,
+                            onNudgeSelection = onNudgeSelection,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -173,6 +176,7 @@ fun EditorScreen(
                             onCommitSimplify = onCommitSimplify,
                             onCancelSimplify = onCancelSimplify,
                             onPruneSafestPoint = onPruneSafestPoint,
+                            onNudgeSelection = onNudgeSelection,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -499,6 +503,7 @@ private fun RightStudioPanel(
     onCommitSimplify: () -> Unit,
     onCancelSimplify: () -> Unit,
     onPruneSafestPoint: () -> Unit,
+    onNudgeSelection: (Int, Int) -> Unit,
     onToggleBackground: () -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
@@ -559,6 +564,20 @@ private fun RightStudioPanel(
                     onToleranceCommit = onCommitSimplify,
                     onCancelPreview = onCancelSimplify,
                     onPruneSafestPoint = onPruneSafestPoint,
+                )
+
+                HorizontalDivider()
+
+                val nudgeLabel =
+                    if (uiState.selectedNode != null) {
+                        "Nudge Node #${(uiState.selectedNodeIndex ?: 0) + 1}"
+                    } else {
+                        "Nudge Stroke #${(uiState.selectedStrokeIndex ?: 0) + 1}"
+                    }
+                NudgePad(
+                    targetLabel = nudgeLabel,
+                    enabled = uiState.simplifyPreview == null && uiState.liveDragStrokes == null,
+                    onNudge = onNudgeSelection,
                 )
             } else {
                 Text(
