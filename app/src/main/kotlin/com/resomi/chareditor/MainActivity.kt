@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
                     onCancelSimplify = editorViewModel::cancelSimplifyPreview,
                     onPruneSafestPoint = editorViewModel::pruneSafestPoint,
                     onNudgeSelection = editorViewModel::nudgeSelection,
+                    onToggleGlyphTag = editorViewModel::toggleGlyphTag,
                     onUpdateGuides = editorViewModel::updateGuides,
                     onTogglePreviewBackground = editorViewModel::togglePreviewBackground,
                     onToggleRightPanel = editorViewModel::toggleRightPanel,

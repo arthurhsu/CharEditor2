@@ -10,6 +10,7 @@ import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.math.TransformMath
 import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.Character
+import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
 import com.resomi.chareditor.domain.model.deduplicateAdjacent
@@ -107,6 +108,35 @@ class EditorViewModel(
                 rightPanelExpanded = nextExpanded,
                 simplifyPreview = if (nextExpanded) state.simplifyPreview else null,
             )
+        }
+    }
+
+    fun toggleGlyphTag(tag: GlyphTag) {
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val activeIdx = cur.activeGlyphIndex
+            val currentGlyph = cur.activeGlyph
+            val updatedTags = GlyphTag.toggle(currentGlyph.tags, tag)
+            if (updatedTags == currentGlyph.tags) return@update cur
+            val updatedGlyph = currentGlyph.copy(tags = updatedTags)
+            val updatedGlyphs =
+                cur.character.glyphs.mapIndexed { idx, glyph ->
+                    if (idx == activeIdx) updatedGlyph else glyph
+                }
+            val built = cur.character.copy(glyphs = updatedGlyphs)
+            nextCharacter = built
+            cur.copy(
+                history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = activeIdx)),
+                activeNodeDrag = null,
+                activeTransform = null,
+                liveDragStrokes = null,
+                simplifyPreview = null,
+            )
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
         }
     }
 

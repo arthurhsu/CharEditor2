@@ -43,11 +43,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.ui.browser.OpenCharDialog
 import com.resomi.chareditor.ui.panels.NudgePad
 import com.resomi.chareditor.ui.panels.PreviewStrip
 import com.resomi.chareditor.ui.panels.SimplifyBar
+import com.resomi.chareditor.ui.panels.TagPanel
 import kotlin.math.roundToInt
 
 private val COMPACT_WIDTH_BREAKPOINT = 600.dp
@@ -82,6 +84,7 @@ fun EditorScreen(
     onCancelSimplify: () -> Unit,
     onPruneSafestPoint: () -> Unit,
     onNudgeSelection: (Int, Int) -> Unit,
+    onToggleGlyphTag: (GlyphTag) -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onTogglePreviewBackground: () -> Unit,
     onToggleRightPanel: (Boolean?) -> Unit,
@@ -165,6 +168,7 @@ fun EditorScreen(
                             onCancelSimplify = onCancelSimplify,
                             onPruneSafestPoint = onPruneSafestPoint,
                             onNudgeSelection = onNudgeSelection,
+                            onToggleGlyphTag = onToggleGlyphTag,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -187,6 +191,7 @@ fun EditorScreen(
                             onCancelSimplify = onCancelSimplify,
                             onPruneSafestPoint = onPruneSafestPoint,
                             onNudgeSelection = onNudgeSelection,
+                            onToggleGlyphTag = onToggleGlyphTag,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -572,6 +577,7 @@ private fun RightStudioPanel(
     onCancelSimplify: () -> Unit,
     onPruneSafestPoint: () -> Unit,
     onNudgeSelection: (Int, Int) -> Unit,
+    onToggleGlyphTag: (GlyphTag) -> Unit,
     onToggleBackground: () -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
@@ -662,6 +668,16 @@ private fun RightStudioPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+
+            HorizontalDivider()
+
+            TagPanel(
+                tags = uiState.activeGlyph.tags,
+                enabled = !isTransientPreview,
+                onToggleTag = onToggleGlyphTag,
+            )
+
+            HorizontalDivider()
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
