@@ -1,0 +1,29 @@
+package com.resomi.chareditor
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.resomi.chareditor.data.local.CharEditorDatabase
+import com.resomi.chareditor.data.repository.LocalDraftRepository
+import com.resomi.chareditor.ui.editor.EditorViewModel
+
+/**
+ * Simple manual DI container wired at Application scope (zero reflection/codegen overhead).
+ */
+class AppContainer(
+    context: Context,
+) {
+    val database: CharEditorDatabase = CharEditorDatabase.build(context.applicationContext)
+    val draftRepository: LocalDraftRepository = LocalDraftRepository(database)
+
+    fun editorViewModelFactory(): ViewModelProvider.Factory =
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass.isAssignableFrom(EditorViewModel::class.java)) {
+                    "Unknown ViewModel class: ${modelClass.name}"
+                }
+                return EditorViewModel(draftRepository = draftRepository) as T
+            }
+        }
+}
