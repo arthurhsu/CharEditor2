@@ -5,17 +5,20 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.resomi.chareditor.data.github.GitHubAssetFetchResult
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubRawFetchResult
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.local.FileUnderlayStore
 import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.domain.model.Pt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -71,7 +74,10 @@ class UnderlayViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun createViewModel(): EditorViewModel {
+    private fun createViewModel(
+        remoteAssets: Map<String, GitHubAssetFetchResult> = emptyMap(),
+        onAssetRequested: (String) -> Unit = {},
+    ): EditorViewModel {
         val factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -84,6 +90,14 @@ class UnderlayViewModelTest {
                                     code: String,
                                     ref: String,
                                 ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+
+                                override suspend fun fetchAssetPng(
+                                    code: String,
+                                    ref: String,
+                                ): GitHubAssetFetchResult {
+                                    onAssetRequested(code)
+                                    return remoteAssets[code] ?: GitHubAssetFetchResult.NotFound
+                                }
                             },
                         underlayStore = underlayStore,
                         ioDispatcher = testDispatcher,
@@ -93,63 +107,78 @@ class UnderlayViewModelTest {
     }
 
     @Test
-    fun `photo underlay is scoped per character never leaks into JSON and reloads on switch`() =
+    fun `opening character auto loads scanned PNG caches locally and respects clear plus reload`() =
         runTest(testDispatcher) {
-            val vm = createViewModel()
+            val requestedCodes = mutableListOf<String>()
+            val scanBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            val vm =
+                createViewModel(
+                    remoteAssets = mapOf("4E39" to GitHubAssetFetchResult.Found(scanBytes)),
+                    onAssetRequested = { requestedCodes.add(it) },
+                )
             advanceUntilIdle()
-            assertEquals("4E8C", vm.uiState.value.character.code)
 
+            // Actions are ignored before any character is selected.
+            vm.reloadUnderlayScan()
+            advanceUntilIdle()
+            assertTrue(requestedCodes.isEmpty())
+
+            // Opening 4E39 auto-fetches assets/4/4E39.png and activates underlay immediately.
+            assertTrue(vm.openOrCreateCharacter("4E39"))
+            advanceUntilIdle()
+            val afterOpen = vm.uiState.value
+            assertTrue(afterOpen.underlay.enabled)
+            assertTrue(afterOpen.underlay.isEffectivelyActive)
+            assertFalse(afterOpen.underlay.isLoadingScan)
+            assertNotNull(afterOpen.underlay.photoPath)
+            assertTrue(afterOpen.underlay.photoPath!!.endsWith("4E39.img"))
+            assertEquals(listOf("4E39"), requestedCodes)
+
+            // Underlay never leaks into exported JSON.
             vm.commitDrawnStroke(listOf(Pt(60, 120), Pt(240, 120)))
             advanceUntilIdle()
-            val jsonBeforeUnderlay = vm.exportSnapshot().second
+            val exportedJson = vm.exportSnapshot().second
+            assertFalse(exportedJson.contains("underlay"))
+            assertFalse(exportedJson.contains("4E39.img"))
 
-            vm.importUnderlayPhoto { ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)) }
-            advanceUntilIdle()
-
-            val stateAfterImport = vm.uiState.value
-            assertEquals(UnderlayMode.PHOTO, stateAfterImport.underlay.mode)
-            assertNotNull(stateAfterImport.underlay.photoPath)
-            assertTrue(stateAfterImport.underlay.photoPath!!.endsWith("4E8C.img"))
-
-            // Underlay never serializes into character JSON.
-            val jsonWithUnderlay = vm.exportSnapshot().second
-            assertEquals(jsonBeforeUnderlay, jsonWithUnderlay)
-            assertFalse(jsonWithUnderlay.contains("underlay"))
-
-            // Customize framing on 4E8C before switching away.
+            // Customize framing then switch to a character without a scan (6C38).
             vm.updateUnderlay { it.copy(scale = 1.5f, offsetX = 48f, offsetY = -32f) }
-
-            // Switching to a photo-less character clears photoPath, exits PHOTO mode, and resets framing.
             assertTrue(vm.openOrCreateCharacter("永"))
             advanceUntilIdle()
             assertEquals("6C38", vm.uiState.value.character.code)
             assertNull(vm.uiState.value.underlay.photoPath)
-            assertEquals(UnderlayMode.NONE, vm.uiState.value.underlay.mode)
+            assertFalse(vm.uiState.value.underlay.isEffectivelyActive)
+            assertTrue(vm.uiState.value.underlay.enabled)
             assertEquals(UnderlayConfig.DEFAULT_SCALE, vm.uiState.value.underlay.scale, 1e-5f)
             assertEquals(0f, vm.uiState.value.underlay.offsetX, 1e-5f)
             assertEquals(0f, vm.uiState.value.underlay.offsetY, 1e-5f)
+            assertEquals(listOf("4E39", "6C38"), requestedCodes)
 
-            // Cannot force PHOTO mode when photoPath is null.
-            vm.updateUnderlay { it.copy(mode = UnderlayMode.PHOTO) }
-            assertEquals(UnderlayMode.NONE, vm.uiState.value.underlay.mode)
-
-            // Switching back to 4E8C reloads its persisted photo from filesDir/underlays/.
-            assertTrue(vm.openOrCreateCharacter("二"))
+            // Switching back to 4E39 uses the local cache without re-fetching from GitHub.
+            assertTrue(vm.openOrCreateCharacter("4E39"))
             advanceUntilIdle()
-            assertEquals("4E8C", vm.uiState.value.character.code)
-            assertTrue(
-                vm.uiState.value.underlay.photoPath!!
-                    .endsWith("4E8C.img"),
-            )
-            vm.updateUnderlay { it.copy(mode = UnderlayMode.PHOTO) }
-            assertEquals(UnderlayMode.PHOTO, vm.uiState.value.underlay.mode)
+            assertTrue(vm.uiState.value.underlay.isEffectivelyActive)
+            assertEquals(listOf("4E39", "6C38"), requestedCodes)
 
-            // Clearing photo removes file and exits PHOTO mode.
+            // Clearing photo deletes cache and suppresses automatic re-download on reopen.
             vm.clearUnderlayPhoto()
             advanceUntilIdle()
             assertNull(vm.uiState.value.underlay.photoPath)
-            assertEquals(UnderlayMode.NONE, vm.uiState.value.underlay.mode)
-            assertNull(underlayStore.photoFileFor("4E8C"))
+            assertNull(underlayStore.photoFileFor("4E39"))
+
+            assertTrue(vm.openOrCreateCharacter("永"))
+            advanceUntilIdle()
+            assertTrue(vm.openOrCreateCharacter("4E39"))
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.underlay.photoPath)
+            assertEquals(listOf("4E39", "6C38"), requestedCodes)
+
+            // Explicit Reload Scan re-fetches and restores the underlay.
+            vm.reloadUnderlayScan()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.underlay.isEffectivelyActive)
+            assertNotNull(underlayStore.photoFileFor("4E39"))
+            assertEquals(listOf("4E39", "6C38", "4E39"), requestedCodes)
         }
 
     @Test
@@ -158,30 +187,111 @@ class UnderlayViewModelTest {
             val vm = createViewModel()
             advanceUntilIdle()
 
+            assertTrue(vm.openOrCreateCharacter("二"))
+            advanceUntilIdle()
+
             vm.importUnderlayPhoto { ByteArrayInputStream(byteArrayOf(1, 2, 3)) }
             advanceUntilIdle()
             val savedPath = vm.uiState.value.underlay.photoPath
             val savedVersion = vm.uiState.value.underlay.photoVersion
+            assertNotNull(savedPath)
 
             vm.updateUnderlay {
                 it.copy(
-                    mode = UnderlayMode.SYSTEM_FONT,
+                    enabled = false,
                     opacity = Float.NaN,
                     scale = 99f,
                     offsetX = -999f,
                     offsetY = 999f,
                     photoPath = "/evil/path",
                     photoVersion = 0L,
+                    isLoadingScan = true,
                 )
             }
 
             val updated = vm.uiState.value.underlay
-            assertEquals(UnderlayMode.SYSTEM_FONT, updated.mode)
+            assertFalse(updated.enabled)
+            assertFalse(updated.isEffectivelyActive)
+            assertFalse(updated.isLoadingScan)
             assertEquals(UnderlayConfig.DEFAULT_OPACITY, updated.opacity, 1e-5f)
             assertEquals(UnderlayConfig.MAX_SCALE, updated.scale, 1e-5f)
             assertEquals(-UnderlayConfig.MAX_OFFSET, updated.offsetX, 1e-5f)
             assertEquals(UnderlayConfig.MAX_OFFSET, updated.offsetY, 1e-5f)
             assertEquals(savedPath, updated.photoPath)
             assertEquals(savedVersion, updated.photoVersion)
+        }
+
+    @Test
+    fun `disabled underlay skips remote auto fetch until re enabled`() =
+        runTest(testDispatcher) {
+            val requestedCodes = mutableListOf<String>()
+            val scanBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            val vm =
+                createViewModel(
+                    remoteAssets = mapOf("4E39" to GitHubAssetFetchResult.Found(scanBytes)),
+                    onAssetRequested = { requestedCodes.add(it) },
+                )
+            advanceUntilIdle()
+
+            vm.updateUnderlay { it.copy(enabled = false) }
+            assertTrue(vm.openOrCreateCharacter("4E39"))
+            advanceUntilIdle()
+
+            assertTrue(requestedCodes.isEmpty())
+            assertNull(vm.uiState.value.underlay.photoPath)
+            assertFalse(vm.uiState.value.underlay.isLoadingScan)
+
+            // Re-enabling triggers on-demand fetch of the scanned PNG.
+            vm.updateUnderlay { it.copy(enabled = true) }
+            advanceUntilIdle()
+
+            assertEquals(listOf("4E39"), requestedCodes)
+            assertTrue(vm.uiState.value.underlay.isEffectivelyActive)
+            assertNotNull(vm.uiState.value.underlay.photoPath)
+        }
+
+    @Test
+    fun `failed photo import while scan fetch is in flight resets isLoadingScan`() =
+        runTest(testDispatcher) {
+            val gate = CompletableDeferred<GitHubAssetFetchResult>()
+            val factory =
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        EditorViewModel(
+                            draftRepository = repo,
+                            gitHubRawClient =
+                                object : GitHubRawClient {
+                                    override suspend fun fetchCharacterJson(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+
+                                    override suspend fun fetchAssetPng(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubAssetFetchResult = gate.await()
+                                },
+                            underlayStore = underlayStore,
+                            ioDispatcher = testDispatcher,
+                        ) as T
+                }
+            val vm = ViewModelProvider(viewModelStore, factory)[EditorViewModel::class.java]
+            advanceUntilIdle()
+
+            assertTrue(vm.openOrCreateCharacter("4E39"))
+            runCurrent()
+            assertTrue(vm.uiState.value.underlay.isLoadingScan)
+
+            // Import fails (null stream) while remote scan was in flight -> isLoadingScan MUST clear.
+            vm.importUnderlayPhoto { null }
+            advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.underlay.isLoadingScan)
+            assertTrue(
+                vm.uiState.value.message
+                    ?.contains("Reference photo failed") == true,
+            )
+            gate.complete(GitHubAssetFetchResult.NotFound)
         }
 }

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.resomi.chareditor.data.drive.DriveTokenProvider
 import com.resomi.chareditor.data.drive.DriveTokenResult
+import com.resomi.chareditor.data.github.GitHubAssetFetchResult
 import com.resomi.chareditor.data.github.GitHubPatDiagnosticsClient
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubRawFetchResult
@@ -50,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 
 class EditorViewModel(
@@ -85,6 +87,8 @@ class EditorViewModel(
     private var navigationVersion: Long = 0L
     private var underlayOpVersion: Long = 0L
     private var componentLoadVersion: Long = 0L
+    private val missingRemoteScans = HashSet<String>()
+    private val suppressedAutoScans = HashSet<String>()
 
     init {
         viewModelScope.launch {
@@ -185,146 +189,325 @@ class EditorViewModel(
         }
     }
 
+    private fun cancelInFlightUnderlayLoad(): Long {
+        underlayLoadJob?.cancel()
+        underlayLoadJob = null
+        val nextVersion = ++underlayOpVersion
+        _uiState.update { cur ->
+            if (cur.underlay.isLoadingScan) {
+                cur.copy(underlay = cur.underlay.copy(isLoadingScan = false))
+            } else {
+                cur
+            }
+        }
+        return nextVersion
+    }
+
     fun updateUnderlay(transform: (UnderlayConfig) -> UnderlayConfig) {
+        var codeToRefresh: String? = null
         _uiState.update { state ->
             val updated = transform(state.underlay).clamped()
-            val safeMode =
-                if (updated.mode == UnderlayMode.PHOTO && state.underlay.photoPath == null) {
-                    UnderlayMode.NONE
+            val becameEnabled = !state.underlay.enabled && updated.enabled
+            codeToRefresh =
+                if (becameEnabled &&
+                    state.hasSelectedCharacter &&
+                    state.underlay.photoPath == null &&
+                    !state.underlay.isLoadingScan
+                ) {
+                    state.character.code
                 } else {
-                    updated.mode
+                    null
                 }
             state.copy(
                 underlay =
                     updated.copy(
-                        mode = safeMode,
                         photoPath = state.underlay.photoPath,
                         photoVersion = state.underlay.photoVersion,
+                        isLoadingScan = state.underlay.isLoadingScan,
                     ),
             )
+        }
+        codeToRefresh?.let { code ->
+            val text = _uiState.value.character.text
+            loadUnderlayFor(code = code, text = text, forceRemote = false)
         }
     }
 
     /**
      * Copies a user-picked reference photo into persistent `filesDir/underlays/{CODE}.img`
-     * scoped to the active character and activates Photo underlay mode.
+     * scoped to the active character and activates the underlay.
      */
     fun importUnderlayPhoto(openStream: () -> InputStream?) {
         val store = underlayStore ?: return
-        val targetCode = _uiState.value.character.code
-        val targetText = _uiState.value.character.text
-        val opVersion = ++underlayOpVersion
-        underlayLoadJob?.cancel()
-        viewModelScope.launch {
-            underlayMutex.withLock {
-                val savedFile =
-                    try {
-                        withContext(ioDispatcher) {
-                            val stream =
-                                openStream()
-                                    ?: throw IllegalStateException("Could not open selected image")
-                            stream.use { store.savePhoto(targetCode, it) }
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        _uiState.update {
-                            it.copy(message = "Reference photo failed: ${e.message ?: "invalid image"}")
-                        }
-                        return@withLock
-                    }
-                _uiState.update { cur ->
-                    if (underlayOpVersion != opVersion || cur.character.code != targetCode) {
-                        cur
-                    } else {
-                        cur.copy(
-                            underlay =
-                                cur.underlay
-                                    .copy(
-                                        mode = UnderlayMode.PHOTO,
-                                        photoPath = savedFile.absolutePath,
-                                        photoVersion = cur.underlay.photoVersion + 1L,
-                                        scale = UnderlayConfig.DEFAULT_SCALE,
-                                        offsetX = 0f,
-                                        offsetY = 0f,
-                                    ).clamped(),
-                            message = "Loaded reference photo for $targetText ($targetCode)",
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun clearUnderlayPhoto() {
-        val store = underlayStore ?: return
-        val targetCode = _uiState.value.character.code
-        val opVersion = ++underlayOpVersion
-        underlayLoadJob?.cancel()
-        viewModelScope.launch {
-            underlayMutex.withLock {
-                try {
-                    withContext(ioDispatcher) { store.deletePhoto(targetCode) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    _uiState.update {
-                        it.copy(message = "Could not clear reference photo: ${e.message ?: "I/O error"}")
-                    }
-                    return@withLock
-                }
-                _uiState.update { cur ->
-                    if (underlayOpVersion != opVersion || cur.character.code != targetCode) {
-                        cur
-                    } else {
-                        cur.copy(
-                            underlay =
-                                cur.underlay.copy(
-                                    mode = if (cur.underlay.mode == UnderlayMode.PHOTO) UnderlayMode.NONE else cur.underlay.mode,
-                                    photoPath = null,
-                                    photoVersion = cur.underlay.photoVersion + 1L,
-                                ),
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun refreshUnderlayPhotoFor(code: String) {
-        val store = underlayStore ?: return
-        val opVersion = ++underlayOpVersion
-        underlayLoadJob?.cancel()
+        val snapshot = _uiState.value
+        if (!snapshot.hasSelectedCharacter) return
+        val targetCode = snapshot.character.code
+        val targetText = snapshot.character.text
+        val opVersion = cancelInFlightUnderlayLoad()
         underlayLoadJob =
             viewModelScope.launch {
                 underlayMutex.withLock {
                     if (underlayOpVersion != opVersion) return@withLock
-                    val file =
+                    val savedFile =
                         try {
-                            withContext(ioDispatcher) { store.photoFileFor(code) }
+                            withContext(ioDispatcher) {
+                                val stream =
+                                    openStream()
+                                        ?: throw IllegalStateException("Could not open selected image")
+                                stream.use { store.savePhoto(targetCode, it) }
+                            }
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (_: Exception) {
-                            null
+                        } catch (e: Exception) {
+                            if (underlayOpVersion == opVersion) {
+                                _uiState.update { cur ->
+                                    if (underlayOpVersion != opVersion) {
+                                        cur
+                                    } else {
+                                        cur.copy(
+                                            underlay = cur.underlay.copy(isLoadingScan = false),
+                                            message = "Reference photo failed: ${e.message ?: "invalid image"}",
+                                        )
+                                    }
+                                }
+                            }
+                            return@withLock
                         }
+                    if (underlayOpVersion != opVersion) return@withLock
+                    suppressedAutoScans.remove(targetCode)
                     _uiState.update { cur ->
-                        if (underlayOpVersion != opVersion || cur.character.code != code) {
+                        if (underlayOpVersion != opVersion || !cur.hasSelectedCharacter || cur.character.code != targetCode) {
                             cur
                         } else {
-                            val nextMode =
-                                if (file == null && cur.underlay.mode == UnderlayMode.PHOTO) {
-                                    UnderlayMode.NONE
+                            cur.copy(
+                                underlay =
+                                    cur.underlay
+                                        .copy(
+                                            enabled = true,
+                                            photoPath = savedFile.absolutePath,
+                                            photoVersion = cur.underlay.photoVersion + 1L,
+                                            scale = UnderlayConfig.DEFAULT_SCALE,
+                                            offsetX = 0f,
+                                            offsetY = 0f,
+                                            isLoadingScan = false,
+                                        ).clamped(),
+                                message = "Loaded reference photo for $targetText ($targetCode)",
+                            )
+                        }
+                    }
+                }
+            }
+    }
+
+    /**
+     * Explicitly downloads the scanned handwriting PNG (`assets/{firstHex}/{CODE}.png`) from
+     * `arthurhsu/calligraphy`, replacing any local override and re-enabling the underlay.
+     */
+    fun reloadUnderlayScan() {
+        val snapshot = _uiState.value
+        if (!snapshot.hasSelectedCharacter) return
+        loadUnderlayFor(
+            code = snapshot.character.code,
+            text = snapshot.character.text,
+            forceRemote = true,
+        )
+    }
+
+    fun clearUnderlayPhoto() {
+        val store = underlayStore ?: return
+        val snapshot = _uiState.value
+        if (!snapshot.hasSelectedCharacter) return
+        val targetCode = snapshot.character.code
+        val opVersion = cancelInFlightUnderlayLoad()
+        underlayLoadJob =
+            viewModelScope.launch {
+                underlayMutex.withLock {
+                    if (underlayOpVersion != opVersion) return@withLock
+                    try {
+                        withContext(ioDispatcher) { store.deletePhoto(targetCode) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (underlayOpVersion == opVersion) {
+                            _uiState.update { cur ->
+                                if (underlayOpVersion != opVersion) {
+                                    cur
                                 } else {
-                                    cur.underlay.mode
+                                    cur.copy(
+                                        underlay = cur.underlay.copy(isLoadingScan = false),
+                                        message = "Could not clear reference photo: ${e.message ?: "I/O error"}",
+                                    )
                                 }
+                            }
+                        }
+                        return@withLock
+                    }
+                    if (underlayOpVersion != opVersion) return@withLock
+                    suppressedAutoScans.add(targetCode)
+                    _uiState.update { cur ->
+                        if (underlayOpVersion != opVersion || !cur.hasSelectedCharacter || cur.character.code != targetCode) {
+                            cur
+                        } else {
                             cur.copy(
                                 underlay =
                                     cur.underlay.copy(
-                                        mode = nextMode,
-                                        photoPath = file?.absolutePath,
+                                        photoPath = null,
                                         photoVersion = cur.underlay.photoVersion + 1L,
+                                        isLoadingScan = false,
                                     ),
                             )
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun refreshUnderlayPhotoFor(code: String) {
+        val text = _uiState.value.character.text
+        loadUnderlayFor(code = code, text = text, forceRemote = false)
+    }
+
+    private fun loadUnderlayFor(
+        code: String,
+        text: String,
+        forceRemote: Boolean,
+    ) {
+        val store = underlayStore ?: return
+        val opVersion = cancelInFlightUnderlayLoad()
+        underlayLoadJob =
+            viewModelScope.launch {
+                try {
+                    val (localFile, skipRemoteFetch) =
+                        underlayMutex.withLock {
+                            if (underlayOpVersion != opVersion) return@launch
+                            if (forceRemote) {
+                                missingRemoteScans.remove(code)
+                                suppressedAutoScans.remove(code)
+                                null to false
+                            } else {
+                                val file =
+                                    try {
+                                        withContext(ioDispatcher) { store.photoFileFor(code) }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                val shouldSkip =
+                                    file != null ||
+                                        code in missingRemoteScans ||
+                                        code in suppressedAutoScans ||
+                                        !_uiState.value.underlay.enabled
+                                file to shouldSkip
+                            }
+                        }
+                    if (!forceRemote && skipRemoteFetch) {
+                        _uiState.update { cur ->
+                            if (underlayOpVersion != opVersion || !cur.hasSelectedCharacter || cur.character.code != code) {
+                                cur
+                            } else {
+                                cur.copy(
+                                    underlay =
+                                        cur.underlay.copy(
+                                            photoPath = localFile?.absolutePath,
+                                            photoVersion = cur.underlay.photoVersion + 1L,
+                                            isLoadingScan = false,
+                                        ),
+                                )
+                            }
+                        }
+                        return@launch
+                    }
+
+                    _uiState.update { cur ->
+                        if (underlayOpVersion != opVersion || !cur.hasSelectedCharacter || cur.character.code != code) {
+                            cur
+                        } else {
+                            cur.copy(underlay = cur.underlay.copy(isLoadingScan = true))
+                        }
+                    }
+                    val ref = gitHubIndexRepository?.latestCommitSha ?: GitHubRawClient.DEFAULT_BRANCH
+                    val fetchResult =
+                        try {
+                            withContext(ioDispatcher) { gitHubRawClient.fetchAssetPng(code, ref = ref) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            GitHubAssetFetchResult.Error(e.message ?: "Network error")
+                        }
+
+                    underlayMutex.withLock {
+                        if (underlayOpVersion != opVersion) return@withLock
+                        var statusMessage: String? = null
+                        val savedFile =
+                            when (fetchResult) {
+                                is GitHubAssetFetchResult.Found ->
+                                    try {
+                                        withContext(ioDispatcher) {
+                                            ByteArrayInputStream(fetchResult.bytes).use { store.savePhoto(code, it) }
+                                        }.also {
+                                            if (forceRemote) {
+                                                statusMessage = "Loaded scanned underlay for $text ($code)"
+                                            }
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        if (forceRemote) {
+                                            statusMessage = "Scanned PNG invalid: ${e.message ?: "decode error"}"
+                                        }
+                                        null
+                                    }
+                                GitHubAssetFetchResult.NotFound -> {
+                                    missingRemoteScans.add(code)
+                                    if (forceRemote) {
+                                        statusMessage = "No scanned PNG found on GitHub for $text ($code)"
+                                    }
+                                    null
+                                }
+                                is GitHubAssetFetchResult.Error -> {
+                                    if (forceRemote) {
+                                        statusMessage = "Scanned PNG load failed: ${fetchResult.message}"
+                                    }
+                                    null
+                                }
+                            }
+                        _uiState.update { cur ->
+                            if (underlayOpVersion != opVersion || !cur.hasSelectedCharacter || cur.character.code != code) {
+                                cur
+                            } else {
+                                val nextUnderlay =
+                                    if (savedFile != null) {
+                                        cur.underlay
+                                            .copy(
+                                                enabled = if (forceRemote) true else cur.underlay.enabled,
+                                                photoPath = savedFile.absolutePath,
+                                                photoVersion = cur.underlay.photoVersion + 1L,
+                                                scale = if (forceRemote) UnderlayConfig.DEFAULT_SCALE else cur.underlay.scale,
+                                                offsetX = if (forceRemote) 0f else cur.underlay.offsetX,
+                                                offsetY = if (forceRemote) 0f else cur.underlay.offsetY,
+                                                isLoadingScan = false,
+                                            ).clamped()
+                                    } else {
+                                        cur.underlay.copy(
+                                            photoPath = if (forceRemote) cur.underlay.photoPath else null,
+                                            photoVersion = cur.underlay.photoVersion + 1L,
+                                            isLoadingScan = false,
+                                        )
+                                    }
+                                cur.copy(
+                                    underlay = nextUnderlay,
+                                    message = statusMessage ?: cur.message,
+                                )
+                            }
+                        }
+                    }
+                } finally {
+                    _uiState.update { cur ->
+                        if (underlayOpVersion == opVersion && cur.underlay.isLoadingScan) {
+                            cur.copy(underlay = cur.underlay.copy(isLoadingScan = false))
+                        } else {
+                            cur
                         }
                     }
                 }
@@ -1808,7 +1991,10 @@ class EditorViewModel(
                         }
                     val syncMsg =
                         when (val outcome = repo.syncIndex(authToken = token)) {
-                            is IndexSyncOutcome.Synced -> "Synced ${outcome.totalCount} GitHub characters"
+                            is IndexSyncOutcome.Synced -> {
+                                underlayMutex.withLock { missingRemoteScans.clear() }
+                                "Synced ${outcome.totalCount} GitHub characters"
+                            }
                             IndexSyncOutcome.NotModified -> "GitHub index is already up to date"
                             is IndexSyncOutcome.Error -> "GitHub sync failed: ${outcome.message}"
                         }
@@ -2901,12 +3087,12 @@ class EditorViewModel(
                 simplifyPreview = null,
                 underlay =
                     cur.underlay.copy(
-                        mode = if (cur.underlay.mode == UnderlayMode.PHOTO) UnderlayMode.NONE else cur.underlay.mode,
                         scale = UnderlayConfig.DEFAULT_SCALE,
                         offsetX = 0f,
                         offsetY = 0f,
                         photoPath = null,
                         photoVersion = cur.underlay.photoVersion + 1L,
+                        isLoadingScan = false,
                     ),
                 viewport = CanvasViewport(),
             )

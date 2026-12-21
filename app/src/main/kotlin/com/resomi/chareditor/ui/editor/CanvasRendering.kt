@@ -1,7 +1,5 @@
 package com.resomi.chareditor.ui.editor
 
-import android.graphics.Paint
-import android.graphics.Typeface
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -11,9 +9,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.resomi.chareditor.domain.math.BoundingBox
@@ -473,58 +468,31 @@ fun DrawScope.drawCalligraphyGuides(
 }
 
 /**
- * Creates a reusable Android Paint configured for rendering a centered CJK system-font underlay glyph.
- */
-fun createUnderlayFontPaint(): Paint =
-    Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.SERIF
-    }
-
-/**
- * Draws the reference underlay tracing layer (system-font character or local photo) behind guides and strokes.
+ * Draws the scanned handwriting reference underlay image behind guides and strokes.
  */
 fun DrawScope.drawReferenceUnderlay(
-    characterText: String,
     underlay: UnderlayConfig,
     photoBitmap: ImageBitmap?,
-    reusableFontPaint: Paint,
-    reusableFontMetrics: Paint.FontMetrics = Paint.FontMetrics(),
 ) {
     val side = size.minDimension
-    if (side <= 0f || underlay.mode == UnderlayMode.NONE) return
+    if (side <= 0f || !underlay.isEffectivelyActive) return
+    val bmp = photoBitmap ?: return
+    if (bmp.width <= 0 || bmp.height <= 0) return
+
     val clamped = underlay.clamped()
     val pxPerCanvasUnit = side / CanvasSpec.GRID_SIZE.toFloat()
     val centerX = side / 2f + clamped.offsetX * pxPerCanvasUnit
     val centerY = side / 2f + clamped.offsetY * pxPerCanvasUnit
 
-    when (clamped.mode) {
-        UnderlayMode.NONE -> Unit
-        UnderlayMode.SYSTEM_FONT -> {
-            if (characterText.isEmpty()) return
-            reusableFontPaint.color = StudioPalette.InkLight.toArgb()
-            reusableFontPaint.alpha = (clamped.opacity * 255f).roundToInt().coerceIn(0, 255)
-            reusableFontPaint.textSize = side * clamped.scale
-            reusableFontPaint.getFontMetrics(reusableFontMetrics)
-            val baselineY = centerY - (reusableFontMetrics.ascent + reusableFontMetrics.descent) / 2f
-            drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawText(characterText, centerX, baselineY, reusableFontPaint)
-            }
-        }
-        UnderlayMode.PHOTO -> {
-            val bmp = photoBitmap ?: return
-            if (bmp.width <= 0 || bmp.height <= 0) return
-            val fitScale = minOf(side / bmp.width.toFloat(), side / bmp.height.toFloat()) * clamped.scale
-            val dstW = (bmp.width * fitScale).roundToInt().coerceAtLeast(1)
-            val dstH = (bmp.height * fitScale).roundToInt().coerceAtLeast(1)
-            val dstX = (centerX - dstW / 2f).roundToInt()
-            val dstY = (centerY - dstH / 2f).roundToInt()
-            drawImage(
-                image = bmp,
-                dstOffset = IntOffset(dstX, dstY),
-                dstSize = IntSize(dstW, dstH),
-                alpha = clamped.opacity,
-            )
-        }
-    }
+    val fitScale = minOf(side / bmp.width.toFloat(), side / bmp.height.toFloat()) * clamped.scale
+    val dstW = (bmp.width * fitScale).roundToInt().coerceAtLeast(1)
+    val dstH = (bmp.height * fitScale).roundToInt().coerceAtLeast(1)
+    val dstX = (centerX - dstW / 2f).roundToInt()
+    val dstY = (centerY - dstH / 2f).roundToInt()
+    drawImage(
+        image = bmp,
+        dstOffset = IntOffset(dstX, dstY),
+        dstSize = IntSize(dstW, dstH),
+        alpha = clamped.opacity,
+    )
 }
