@@ -14,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import com.resomi.chareditor.ui.browser.BrowserCallbacks
 import com.resomi.chareditor.ui.editor.EditorScreen
 import com.resomi.chareditor.ui.editor.EditorViewModel
+import com.resomi.chareditor.ui.settings.SettingsCallbacks
 import com.resomi.chareditor.ui.theme.CharEditorTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +99,13 @@ class MainActivity : ComponentActivity() {
                         BrowserCallbacks(
                             onSyncGitHubIndex = editorViewModel::syncGitHubIndex,
                             onImportWordListClick = { wordListLauncher.launch(arrayOf("text/plain", "*/*")) },
+                        ),
+                    settingsCallbacks =
+                        SettingsCallbacks(
+                            onSavePat = editorViewModel::saveGitHubPat,
+                            onClearPat = editorViewModel::clearGitHubPat,
+                            onTestPat = editorViewModel::testGitHubPat,
+                            onClearPatDiagnostic = editorViewModel::clearPatDiagnostic,
                         ),
                 )
             }
