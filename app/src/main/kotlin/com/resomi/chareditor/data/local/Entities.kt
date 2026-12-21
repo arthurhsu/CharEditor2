@@ -1,5 +1,6 @@
 package com.resomi.chareditor.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -56,6 +57,9 @@ data class CachedCharEntity(
     val jsonBody: String? = null,
     val tagsCsv: String? = null,
     val cachedAt: Long,
+    @ColumnInfo(defaultValue = "1")
+    val hasJson: Boolean = true,
+    val assetBlobSha: String? = null,
 )
 
 @Entity(

@@ -87,6 +87,8 @@ class EditorViewModel(
     private var navigationVersion: Long = 0L
     private var underlayOpVersion: Long = 0L
     private var componentLoadVersion: Long = 0L
+    private var hasAttemptedStartupIndexSync: Boolean = false
+    private var notifyOnActiveIndexSync: Boolean = false
     private val missingRemoteScans = HashSet<String>()
     private val suppressedAutoScans = HashSet<String>()
 
@@ -123,14 +125,17 @@ class EditorViewModel(
         gitHubIndexRepository?.let { repo ->
             viewModelScope.launch {
                 repo.observeSummaries().collect { cached ->
-                    val indexed = cached.count { it.tagsCsv != null }
+                    val indexed = cached.count { it.hasJson && it.tagsCsv != null }
+                    val totalJson = cached.count { it.hasJson }
+                    val assetOnly = cached.count { !it.hasJson && it.hasAssetPng }
                     _uiState.update {
                         it.copy(
                             browser =
                                 it.browser.copy(
                                     cachedChars = cached,
                                     indexedGitHubCount = indexed,
-                                    totalGitHubCount = cached.size,
+                                    totalGitHubCount = totalJson,
+                                    assetOnlyGitHubCount = assetOnly,
                                 ),
                         )
                     }
@@ -377,6 +382,14 @@ class EditorViewModel(
         underlayLoadJob =
             viewModelScope.launch {
                 try {
+                    val indexRepo = gitHubIndexRepository
+                    val isIndexSynced = indexRepo?.latestCommitSha != null
+                    val expectedAssetSha =
+                        if (isIndexSynced) {
+                            indexRepo.getAssetBlobSha(code)
+                        } else {
+                            null
+                        }
                     val (localFile, skipRemoteFetch) =
                         underlayMutex.withLock {
                             if (underlayOpVersion != opVersion) return@launch
@@ -385,20 +398,36 @@ class EditorViewModel(
                                 suppressedAutoScans.remove(code)
                                 null to false
                             } else {
-                                val file =
+                                val (file, cachedSha) =
                                     try {
-                                        withContext(ioDispatcher) { store.photoFileFor(code) }
+                                        withContext(ioDispatcher) {
+                                            store.photoFileFor(code) to store.cachedSourceShaFor(code)
+                                        }
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (_: Exception) {
-                                        null
+                                        null to null
                                     }
-                                val shouldSkip =
-                                    file != null ||
-                                        code in missingRemoteScans ||
-                                        code in suppressedAutoScans ||
-                                        !_uiState.value.underlay.enabled
-                                file to shouldSkip
+                                // Only invalidate cached GitHub scans (non-null `.sha` sidecar); never wipe custom local photos.
+                                val isStaleGitHubScan =
+                                    file != null &&
+                                        cachedSha != null &&
+                                        isIndexSynced &&
+                                        (expectedAssetSha == null || (cachedSha.isNotEmpty() && cachedSha != expectedAssetSha))
+                                if (isStaleGitHubScan && expectedAssetSha == null) {
+                                    runCatching { withContext(ioDispatcher) { store.deletePhoto(code) } }
+                                    missingRemoteScans.add(code)
+                                    null to true
+                                } else {
+                                    val reusableFile = if (isStaleGitHubScan) null else file
+                                    val shouldSkip =
+                                        reusableFile != null ||
+                                            code in missingRemoteScans ||
+                                            code in suppressedAutoScans ||
+                                            !_uiState.value.underlay.enabled ||
+                                            (isIndexSynced && expectedAssetSha == null)
+                                    reusableFile to shouldSkip
+                                }
                             }
                         }
                     if (!forceRemote && skipRemoteFetch) {
@@ -436,6 +465,7 @@ class EditorViewModel(
                             GitHubAssetFetchResult.Error(e.message ?: "Network error")
                         }
 
+                    val sourceShaToStore = expectedAssetSha ?: ""
                     underlayMutex.withLock {
                         if (underlayOpVersion != opVersion) return@withLock
                         var statusMessage: String? = null
@@ -444,7 +474,9 @@ class EditorViewModel(
                                 is GitHubAssetFetchResult.Found ->
                                     try {
                                         withContext(ioDispatcher) {
-                                            ByteArrayInputStream(fetchResult.bytes).use { store.savePhoto(code, it) }
+                                            ByteArrayInputStream(fetchResult.bytes).use {
+                                                store.savePhoto(code, it, sourceSha = sourceShaToStore)
+                                            }
                                         }.also {
                                             if (forceRemote) {
                                                 statusMessage = "Loaded scanned underlay for $text ($code)"
@@ -1972,9 +2004,23 @@ class EditorViewModel(
         }
     }
 
-    fun syncGitHubIndex() {
+    /**
+     * Triggers a silent GitHub index sync at most once per ViewModel lifecycle so Activity
+     * recreations (rotation / window resize) never re-fetch or burn anonymous rate-limit quota.
+     */
+    fun syncGitHubIndexOnLaunch() {
+        if (hasAttemptedStartupIndexSync) return
+        hasAttemptedStartupIndexSync = true
+        syncGitHubIndex(silent = true)
+    }
+
+    fun syncGitHubIndex(silent: Boolean = false) {
         val repo = gitHubIndexRepository ?: return
+        if (!silent) {
+            notifyOnActiveIndexSync = true
+        }
         if (indexSyncJob?.isActive == true) return
+        notifyOnActiveIndexSync = !silent
         _uiState.update { it.copy(browser = it.browser.copy(isSyncingIndex = true)) }
         indexSyncJob =
             viewModelScope.launch {
@@ -1992,19 +2038,36 @@ class EditorViewModel(
                     val syncMsg =
                         when (val outcome = repo.syncIndex(authToken = token)) {
                             is IndexSyncOutcome.Synced -> {
-                                underlayMutex.withLock { missingRemoteScans.clear() }
-                                "Synced ${outcome.totalCount} GitHub characters"
+                                onGitHubIndexSynced()
+                                if (outcome.assetOnlyCount > 0) {
+                                    "Synced ${outcome.totalCount} GitHub JSON + ${outcome.assetOnlyCount} scanned PNGs"
+                                } else {
+                                    "Synced ${outcome.totalCount} GitHub characters"
+                                }
                             }
                             IndexSyncOutcome.NotModified -> "GitHub index is already up to date"
                             is IndexSyncOutcome.Error -> "GitHub sync failed: ${outcome.message}"
                         }
-                    val combined = if (clearedNotice != null) "$clearedNotice. $syncMsg" else syncMsg
-                    _uiState.update { it.copy(message = combined) }
+                    val shouldNotify = notifyOnActiveIndexSync
+                    if (shouldNotify || clearedNotice != null) {
+                        val combined =
+                            when {
+                                !shouldNotify -> clearedNotice
+                                clearedNotice != null -> "$clearedNotice. $syncMsg"
+                                else -> syncMsg
+                            }
+                        if (combined != null) {
+                            _uiState.update { it.copy(message = combined) }
+                        }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    _uiState.update { it.copy(message = "GitHub sync failed: ${e.message ?: "error"}") }
+                    if (notifyOnActiveIndexSync) {
+                        _uiState.update { it.copy(message = "GitHub sync failed: ${e.message ?: "error"}") }
+                    }
                 } finally {
+                    notifyOnActiveIndexSync = false
                     _uiState.update { it.copy(browser = it.browser.copy(isSyncingIndex = false)) }
                 }
             }
@@ -2033,8 +2096,10 @@ class EditorViewModel(
                         }
                     val syncMsg =
                         when (val outcome = repo.syncFullLocalTagIndex(authToken = token)) {
-                            is FullZipSyncOutcome.Synced ->
+                            is FullZipSyncOutcome.Synced -> {
+                                onGitHubIndexSynced()
                                 "Indexed ${outcome.indexedCount} / ${outcome.totalCount} GitHub characters from ZIP"
+                            }
                             is FullZipSyncOutcome.Error ->
                                 "Full ZIP sync failed: ${outcome.message}"
                         }
@@ -2048,6 +2113,25 @@ class EditorViewModel(
                     _uiState.update { it.copy(browser = it.browser.copy(isSyncingFullZip = false)) }
                 }
             }
+    }
+
+    private suspend fun onGitHubIndexSynced() {
+        underlayMutex.withLock { missingRemoteScans.clear() }
+        val cur = _uiState.value
+        val store = underlayStore ?: return
+        if (!cur.hasSelectedCharacter) return
+        val code = cur.character.code
+        val expectedSha = gitHubIndexRepository?.getAssetBlobSha(code)
+        val cachedSha =
+            underlayMutex.withLock {
+                runCatching { withContext(ioDispatcher) { store.cachedSourceShaFor(code) } }.getOrNull()
+            }
+        val needsRefresh =
+            (cur.underlay.photoPath == null && expectedSha != null && cur.underlay.enabled) ||
+                (cachedSha != null && (expectedSha == null || (cachedSha.isNotEmpty() && cachedSha != expectedSha)))
+        if (needsRefresh) {
+            refreshUnderlayPhotoFor(code)
+        }
     }
 
     private fun cancelInFlightPatTest(): Long {

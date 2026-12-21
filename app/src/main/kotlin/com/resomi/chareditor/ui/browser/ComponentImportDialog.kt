@@ -101,7 +101,7 @@ fun ComponentImportDialog(
                 }
                 if (size < MAX_QUICK_CANDIDATES) {
                     for (c in cachedChars) {
-                        if (BrowserFilters.matchesQuery(c.code, c.text, q) && seen.add(c.code)) {
+                        if (c.hasJson && BrowserFilters.matchesQuery(c.code, c.text, q) && seen.add(c.code)) {
                             add(QuickSourceCandidate(c.code, c.text, isDraft = false))
                         }
                         if (size >= MAX_QUICK_CANDIDATES) break

@@ -1,6 +1,7 @@
 package com.resomi.chareditor.data.local
 
 import android.database.sqlite.SQLiteConstraintException
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.resomi.chareditor.domain.model.CharStatus
@@ -10,8 +11,11 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -19,6 +23,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class CharEditorDatabaseTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private lateinit var db: CharEditorDatabase
 
     @Before
@@ -59,11 +66,26 @@ class CharEditorDatabaseTest {
                         tagsCsv = "楷",
                         cachedAt = 200L,
                     ),
+                    CachedCharEntity(
+                        code = "4E39",
+                        text = "丹",
+                        gitHubBlobSha = "",
+                        jsonBody = null,
+                        tagsCsv = null,
+                        cachedAt = 300L,
+                        hasJson = false,
+                        assetBlobSha = "pngSha1",
+                    ),
                 ),
             )
             assertEquals(1, dao.observeIndexedCount().first())
             assertEquals(2, dao.observeTotalCount().first())
             assertEquals("楷", dao.getByCode("4E8C")?.tagsCsv)
+            val summaries = dao.observeSummaries().first()
+            assertEquals(3, summaries.size)
+            val pngOnly = summaries.first { it.code == "4E39" }
+            assertEquals(false, pngOnly.hasJson)
+            assertEquals(true, pngOnly.hasAssetPng)
         }
 
     @Test
@@ -223,4 +245,77 @@ class CharEditorDatabaseTest {
         assertEquals("PENDING", conv.fromCleanupStatus(CleanupStatus.PENDING))
         assertEquals(CleanupStatus.DONE, conv.toCleanupStatus("DONE"))
     }
+
+    @Test
+    fun migration1To2_preservesDraftsAndExistingCachedJsonRows() =
+        runTest {
+            val dbFile = tempFolder.newFile("legacy-v1.db")
+            SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { sqlite ->
+                sqlite.execSQL(
+                    "CREATE TABLE `drafts` (`code` TEXT NOT NULL, `text` TEXT NOT NULL, " +
+                        "`jsonBody` TEXT NOT NULL, `tagsCsv` TEXT NOT NULL, `status` TEXT NOT NULL, " +
+                        "`localContentSha256` TEXT NOT NULL, `dirty` INTEGER NOT NULL, " +
+                        "`driveFileId` TEXT, `remoteSha256` TEXT, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`code`))",
+                )
+                sqlite.execSQL("CREATE INDEX `index_drafts_status` ON `drafts` (`status`)")
+                sqlite.execSQL("CREATE INDEX `index_drafts_updatedAt` ON `drafts` (`updatedAt`)")
+                sqlite.execSQL(
+                    "CREATE TABLE `cached_chars` (`code` TEXT NOT NULL, `text` TEXT NOT NULL, " +
+                        "`gitHubBlobSha` TEXT NOT NULL, `jsonBody` TEXT, `tagsCsv` TEXT, " +
+                        "`cachedAt` INTEGER NOT NULL, PRIMARY KEY(`code`))",
+                )
+                sqlite.execSQL("CREATE INDEX `index_cached_chars_tagsCsv` ON `cached_chars` (`tagsCsv`)")
+                sqlite.execSQL(
+                    "CREATE TABLE `word_priorities` (`code` TEXT NOT NULL, `text` TEXT NOT NULL, " +
+                        "`priorityRank` INTEGER NOT NULL, PRIMARY KEY(`code`))",
+                )
+                sqlite.execSQL("CREATE INDEX `index_word_priorities_priorityRank` ON `word_priorities` (`priorityRank`)")
+                sqlite.execSQL(
+                    "CREATE TABLE `pr_batches` (`batchId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`branchName` TEXT NOT NULL, `commitSha` TEXT, `prNumber` INTEGER, " +
+                        "`status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)",
+                )
+                sqlite.execSQL("CREATE UNIQUE INDEX `index_pr_batches_branchName` ON `pr_batches` (`branchName`)")
+                sqlite.execSQL("CREATE UNIQUE INDEX `index_pr_batches_prNumber` ON `pr_batches` (`prNumber`)")
+                sqlite.execSQL("CREATE INDEX `index_pr_batches_status` ON `pr_batches` (`status`)")
+                sqlite.execSQL(
+                    "CREATE TABLE `pr_batch_items` (`batchId` INTEGER NOT NULL, `code` TEXT NOT NULL, " +
+                        "`submittedContentSha256` TEXT NOT NULL, `cleanupStatus` TEXT NOT NULL, " +
+                        "PRIMARY KEY(`batchId`, `code`), " +
+                        "FOREIGN KEY(`batchId`) REFERENCES `pr_batches`(`batchId`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+                )
+                sqlite.execSQL("CREATE INDEX `index_pr_batch_items_code` ON `pr_batch_items` (`code`)")
+                sqlite.execSQL(
+                    "INSERT INTO `drafts` VALUES " +
+                        "('4E8C','二','{}','楷','DRAFT','sha1',1,NULL,NULL,100)",
+                )
+                sqlite.execSQL(
+                    "INSERT INTO `cached_chars` VALUES ('6C38','永','blob6c38','{}','楷',200)",
+                )
+                sqlite.version = 1
+            }
+
+            val migrated =
+                Room
+                    .databaseBuilder(
+                        ApplicationProvider.getApplicationContext(),
+                        CharEditorDatabase::class.java,
+                        dbFile.absolutePath,
+                    ).addMigrations(CharEditorDatabase.MIGRATION_1_2)
+                    .allowMainThreadQueries()
+                    .build()
+            try {
+                val draft = migrated.draftDao().getByCode("4E8C")
+                assertNotNull(draft)
+                assertEquals("二", draft!!.text)
+
+                val cached = migrated.cachedCharDao().getByCode("6C38")
+                assertNotNull(cached)
+                assertTrue(cached!!.hasJson)
+                assertNull(cached.assetBlobSha)
+                assertEquals("楷", cached.tagsCsv)
+            } finally {
+                migrated.close()
+            }
+        }
 }

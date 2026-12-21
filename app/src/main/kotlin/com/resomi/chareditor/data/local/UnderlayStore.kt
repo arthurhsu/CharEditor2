@@ -17,9 +17,16 @@ interface UnderlayStore {
     fun savePhoto(
         code: String,
         input: InputStream,
+        sourceSha: String? = null,
     ): File
 
     fun photoFileFor(code: String): File?
+
+    /**
+     * Returns the GitHub blob SHA sidecar if the cached image was auto-fetched from
+     * `arthurhsu/calligraphy/assets`, or `null` if it is a custom user-picked local photo.
+     */
+    fun cachedSourceShaFor(code: String): String? = null
 
     fun deletePhoto(code: String): Boolean
 
@@ -37,6 +44,7 @@ class FileUnderlayStore(
     override fun savePhoto(
         code: String,
         input: InputStream,
+        sourceSha: String?,
     ): File {
         val canonical = requireCanonicalCode(code)
         if (!underlaysDir.exists() && !underlaysDir.mkdirs()) {
@@ -44,6 +52,7 @@ class FileUnderlayStore(
         }
         val tmpFile = File(underlaysDir, "$canonical.img.tmp")
         val targetFile = File(underlaysDir, "$canonical.img")
+        val shaFile = File(underlaysDir, "$canonical.sha")
         try {
             copyBounded(input, tmpFile, maxBytes)
             if (tmpFile.length() <= 0L) {
@@ -55,6 +64,11 @@ class FileUnderlayStore(
             if (!tmpFile.renameTo(targetFile)) {
                 tmpFile.copyTo(targetFile, overwrite = true)
                 tmpFile.delete()
+            }
+            if (sourceSha != null) {
+                shaFile.writeText(sourceSha, Charsets.UTF_8)
+            } else if (shaFile.exists()) {
+                shaFile.delete()
             }
             return targetFile
         } catch (e: Exception) {
@@ -69,9 +83,18 @@ class FileUnderlayStore(
         return if (file.isFile && file.length() > 0L) file else null
     }
 
+    override fun cachedSourceShaFor(code: String): String? {
+        val canonical = normalizeCanonicalCode(code) ?: return null
+        val shaFile = File(underlaysDir, "$canonical.sha")
+        if (!shaFile.isFile) return null
+        return runCatching { shaFile.readText(Charsets.UTF_8).trim() }.getOrNull()
+    }
+
     override fun deletePhoto(code: String): Boolean {
         val canonical = normalizeCanonicalCode(code) ?: return false
         val file = File(underlaysDir, "$canonical.img")
+        val shaFile = File(underlaysDir, "$canonical.sha")
+        if (shaFile.exists()) shaFile.delete()
         return if (file.exists()) file.delete() else false
     }
 

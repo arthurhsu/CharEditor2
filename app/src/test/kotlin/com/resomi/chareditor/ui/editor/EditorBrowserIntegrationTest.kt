@@ -2,12 +2,14 @@ package com.resomi.chareditor.ui.editor
 
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.resomi.chareditor.data.github.GitHubAssetFetchResult
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubRawFetchResult
 import com.resomi.chareditor.data.github.GitHubTreeCharEntry
 import com.resomi.chareditor.data.github.GitHubTreesClient
 import com.resomi.chareditor.data.github.GitHubTreesFetchResult
 import com.resomi.chareditor.data.local.CharEditorDatabase
+import com.resomi.chareditor.data.local.FileUnderlayStore
 import com.resomi.chareditor.data.repository.GitHubIndexRepository
 import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.data.repository.WordPriorityRepository
@@ -18,28 +20,39 @@ import com.resomi.chareditor.domain.model.Glyph
 import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.concurrent.Executor
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class EditorBrowserIntegrationTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private val testDispatcher = StandardTestDispatcher()
     private lateinit var db: CharEditorDatabase
     private lateinit var draftRepo: LocalDraftRepository
@@ -161,5 +174,147 @@ class EditorBrowserIntegrationTest {
                     .single()
                     .tagsCsv,
             )
+        }
+
+    @Test
+    fun syncGitHubIndexOnLaunch_runsOnceAndManualSyncPromotesSilentNotification() =
+        runTest(testDispatcher) {
+            val gate = CompletableDeferred<GitHubTreesFetchResult>()
+            var fetchCount = 0
+            val gatedTrees =
+                object : GitHubTreesClient {
+                    override suspend fun fetchIndex(
+                        ifNoneMatchEtag: String?,
+                        authToken: String?,
+                    ): GitHubTreesFetchResult {
+                        fetchCount++
+                        return gate.await()
+                    }
+                }
+            val gatedRepo =
+                GitHubIndexRepository(
+                    database = db,
+                    treesClient = gatedTrees,
+                    rawClient =
+                        object : GitHubRawClient {
+                            override suspend fun fetchCharacterJson(
+                                code: String,
+                                ref: String,
+                            ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+                        },
+                    ioDispatcher = testDispatcher,
+                )
+            val gatedVm =
+                EditorViewModel(
+                    draftRepository = draftRepo,
+                    gitHubIndexRepository = gatedRepo,
+                    ioDispatcher = testDispatcher,
+                )
+            advanceUntilIdle()
+
+            // First call launches silent startup sync; second call (e.g. rotation) is a no-op.
+            gatedVm.syncGitHubIndexOnLaunch()
+            runCurrent()
+            gatedVm.syncGitHubIndexOnLaunch()
+            runCurrent()
+            assertEquals(1, fetchCount)
+
+            // Manual Sync Index while silent startup sync is active promotes notification.
+            gatedVm.syncGitHubIndex(silent = false)
+            gate.complete(
+                GitHubTreesFetchResult.Updated(
+                    commitSha = "1111111111111111111111111111111111111111",
+                    etag = "\"e1\"",
+                    entries = listOf(GitHubTreeCharEntry("4E39", "丹", blobSha = "", hasJson = false, assetBlobSha = "png1")),
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(1, fetchCount)
+            assertTrue(
+                gatedVm.uiState.value.message
+                    ?.contains("1 scanned PNGs") == true,
+            )
+        }
+
+    @Test
+    fun updatedAssetBlobSha_invalidatesCachedGitHubScanWithoutWipingCustomLocalPhoto() =
+        runTest(testDispatcher) {
+            var currentAssetSha = "pngsha1111"
+            var currentBytes = byteArrayOf(1, 2, 3, 4)
+            val store = FileUnderlayStore(tempFolder.newFolder("underlays"), validateImageBounds = { true })
+            val dynamicTrees =
+                object : GitHubTreesClient {
+                    override suspend fun fetchIndex(
+                        ifNoneMatchEtag: String?,
+                        authToken: String?,
+                    ): GitHubTreesFetchResult =
+                        GitHubTreesFetchResult.Updated(
+                            commitSha = "2222222222222222222222222222222222222222",
+                            etag = null,
+                            entries =
+                                listOf(
+                                    GitHubTreeCharEntry("4E39", "丹", blobSha = "", hasJson = false, assetBlobSha = currentAssetSha),
+                                    GitHubTreeCharEntry("4E4E", "乎", blobSha = "", hasJson = false, assetBlobSha = currentAssetSha),
+                                ),
+                        )
+                }
+            val dynamicRaw =
+                object : GitHubRawClient {
+                    override suspend fun fetchCharacterJson(
+                        code: String,
+                        ref: String,
+                    ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+
+                    override suspend fun fetchAssetPng(
+                        code: String,
+                        ref: String,
+                    ): GitHubAssetFetchResult = GitHubAssetFetchResult.Found(currentBytes)
+                }
+            val dynamicRepo =
+                GitHubIndexRepository(
+                    database = db,
+                    treesClient = dynamicTrees,
+                    rawClient = dynamicRaw,
+                    ioDispatcher = testDispatcher,
+                )
+            val dynamicVm =
+                EditorViewModel(
+                    draftRepository = draftRepo,
+                    gitHubRawClient = dynamicRaw,
+                    gitHubIndexRepository = dynamicRepo,
+                    underlayStore = store,
+                    ioDispatcher = testDispatcher,
+                )
+            advanceUntilIdle()
+
+            // Initial sync + open 4E39 -> caches v1 GitHub scan with `.sha` sidecar.
+            dynamicVm.syncGitHubIndex()
+            advanceUntilIdle()
+            assertTrue(dynamicVm.openOrCreateCharacter("4E39"))
+            advanceUntilIdle()
+            assertArrayEquals(byteArrayOf(1, 2, 3, 4), File(dynamicVm.uiState.value.underlay.photoPath!!).readBytes())
+            assertEquals("pngsha1111", store.cachedSourceShaFor("4E39"))
+
+            // Upstream PNG changes -> next sync automatically refreshes the open GitHub scan!
+            currentAssetSha = "pngsha2222"
+            currentBytes = byteArrayOf(9, 8, 7, 6)
+            dynamicVm.syncGitHubIndex()
+            advanceUntilIdle()
+            assertArrayEquals(byteArrayOf(9, 8, 7, 6), File(dynamicVm.uiState.value.underlay.photoPath!!).readBytes())
+            assertEquals("pngsha2222", store.cachedSourceShaFor("4E39"))
+
+            // Custom local photo on 4E4E has no `.sha` sidecar and MUST NOT be overwritten on upstream PNG change.
+            assertTrue(dynamicVm.openOrCreateCharacter("4E4E"))
+            advanceUntilIdle()
+            val customBytes = byteArrayOf(42, 43, 44)
+            dynamicVm.importUnderlayPhoto { ByteArrayInputStream(customBytes) }
+            advanceUntilIdle()
+            assertNull(store.cachedSourceShaFor("4E4E"))
+
+            currentAssetSha = "pngsha3333"
+            currentBytes = byteArrayOf(7, 7, 7)
+            dynamicVm.syncGitHubIndex()
+            advanceUntilIdle()
+            assertArrayEquals(customBytes, File(dynamicVm.uiState.value.underlay.photoPath!!).readBytes())
         }
 }
