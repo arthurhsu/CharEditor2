@@ -234,6 +234,7 @@ data class EditorUiState(
     val lastSimplifyError: Double = 0.0,
     val simplifyPreview: SimplifyPreviewState? = null,
     val guides: GuideConfig = GuideConfig(),
+    val showStrokePoints: Boolean = false,
     val underlay: UnderlayConfig = UnderlayConfig(),
     val viewport: CanvasViewport = CanvasViewport(),
     val darkPreviewBackground: Boolean = false,

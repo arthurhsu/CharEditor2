@@ -97,6 +97,7 @@ fun MagnifierLoupe(
     selectedNodeIndex: Int?,
     guides: GuideConfig,
     modifier: Modifier = Modifier,
+    showStrokePoints: Boolean = false,
     hiddenStrokeIndices: Set<Int> = emptySet(),
 ) {
     val reusablePath = remember { Path() }
@@ -130,6 +131,16 @@ fun MagnifierLoupe(
                         selectedStrokeIndices = if (selectedStrokeIndex != null) setOf(selectedStrokeIndex) else emptySet(),
                         hiddenStrokeIndices = hiddenStrokeIndices,
                     )
+                    if (showStrokePoints) {
+                        drawAllStrokeKeyPoints(
+                            strokes = strokes,
+                            hiddenStrokeIndices = hiddenStrokeIndices,
+                            selectedStrokeIndices =
+                                if (selectedStrokeIndex != null) setOf(selectedStrokeIndex) else emptySet(),
+                            viewportZoom = nodeZoomComp,
+                            skipStrokeIndex = selectedStrokeIndex,
+                        )
+                    }
                     if (selectedStrokeIndex != null && selectedStrokeIndex !in hiddenStrokeIndices) {
                         strokes.getOrNull(selectedStrokeIndex)?.let { selected ->
                             drawStrokeNodes(

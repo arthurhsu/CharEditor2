@@ -84,6 +84,7 @@ fun CalligraphyCanvas(
     modifier: Modifier = Modifier,
     characterText: String = "",
     underlay: UnderlayConfig = UnderlayConfig(),
+    showStrokePoints: Boolean = false,
     hiddenStrokeIndices: Set<Int> = emptySet(),
     alwaysHighlightSelection: Boolean = false,
     onSelectStrokesByLasso: (Set<Int>, Boolean) -> Unit = { _, _ -> },
@@ -639,6 +640,21 @@ fun CalligraphyCanvas(
                 hiddenStrokeIndices = hiddenStrokeIndices,
                 inProgressDots = inProgressDots,
             )
+            if (showStrokePoints) {
+                val activeNodesIdx =
+                    if (activeTool == EditorTool.NODES) {
+                        selectedStrokeIndices.singleOrNull()?.takeIf { it !in hiddenStrokeIndices }
+                    } else {
+                        null
+                    }
+                drawAllStrokeKeyPoints(
+                    strokes = strokes,
+                    hiddenStrokeIndices = hiddenStrokeIndices,
+                    selectedStrokeIndices = highlighted,
+                    viewportZoom = viewport.zoom,
+                    skipStrokeIndex = activeNodesIdx,
+                )
+            }
             if (activeTool == EditorTool.SELECT && selectedStrokesBounds != null) {
                 drawTransformOverlay(bounds = selectedStrokesBounds, viewportZoom = viewport.zoom)
             }
@@ -678,6 +694,7 @@ fun CalligraphyCanvas(
                 selectedStrokeIndex = singleSelectedIdx,
                 selectedNodeIndex = selectedNodeIndex,
                 guides = guides,
+                showStrokePoints = showStrokePoints,
                 hiddenStrokeIndices = hiddenStrokeIndices,
                 modifier =
                     Modifier

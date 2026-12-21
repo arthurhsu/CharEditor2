@@ -111,6 +111,7 @@ fun EditorScreen(
     onDuplicateGlyph: () -> Unit,
     onDeleteGlyph: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
+    onToggleShowStrokePoints: () -> Unit = {},
     onTogglePreviewBackground: () -> Unit,
     onToggleRightPanel: (Boolean?) -> Unit,
     onOpenOrCreateCharacter: (String) -> Boolean,
@@ -234,6 +235,7 @@ fun EditorScreen(
                         onUndo = onUndo,
                         onRedo = onRedo,
                         onUpdateGuides = onUpdateGuides,
+                        onToggleShowStrokePoints = onToggleShowStrokePoints,
                         underlayCallbacks = underlayCallbacks,
                         onOpenChars = { showOpenDialog = true },
                         onToggleReady = publishQueueCallbacks.onToggleCurrentReady,
@@ -434,6 +436,7 @@ private fun LeftStudioRail(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
+    onToggleShowStrokePoints: () -> Unit,
     underlayCallbacks: UnderlayCallbacks,
     onOpenChars: () -> Unit,
     onToggleReady: () -> Unit,
@@ -533,6 +536,13 @@ private fun LeftStudioRail(
                 )
             }
         }
+
+        RailToolButton(
+            label = "Points",
+            selected = hasChar && uiState.showStrokePoints,
+            enabled = hasChar,
+            onClick = onToggleShowStrokePoints,
+        )
 
         HorizontalDivider()
 
@@ -994,6 +1004,7 @@ private fun CenterCanvasStage(
                 onInsertNodeOnCurve = onInsertNodeOnCurve,
                 characterText = uiState.character.text,
                 underlay = uiState.underlay,
+                showStrokePoints = uiState.showStrokePoints,
                 hiddenStrokeIndices = uiState.hiddenStrokeIndices,
                 alwaysHighlightSelection = highlightSelectionInDrawMode,
                 onSelectStrokesByLasso = onSelectStrokesByLasso,

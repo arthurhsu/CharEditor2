@@ -234,4 +234,28 @@ class StrokeListViewModelTest {
             assertEquals(setOf(0), vm.uiState.value.hiddenStrokeIndices)
             vm.cancelNodeDrag()
         }
+
+    @Test
+    fun `toggleShowStrokePoints flips ephemeral overlay state without affecting exported JSON`() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            advanceUntilIdle()
+
+            vm.commitDrawnStroke(listOf(Pt(40, 80), Pt(240, 80)))
+            advanceUntilIdle()
+            val jsonBefore = vm.exportSnapshot().second
+
+            assertFalse(vm.uiState.value.showStrokePoints)
+            vm.toggleShowStrokePoints()
+            assertTrue(vm.uiState.value.showStrokePoints)
+            assertEquals(jsonBefore, vm.exportSnapshot().second)
+
+            // Studio display preference persists across character switches.
+            assertTrue(vm.openOrCreateCharacter("三"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.showStrokePoints)
+
+            vm.toggleShowStrokePoints()
+            assertFalse(vm.uiState.value.showStrokePoints)
+        }
 }
