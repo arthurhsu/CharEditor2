@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import com.resomi.chareditor.domain.math.BoundingBox
 import com.resomi.chareditor.domain.math.CubicSegment
 import com.resomi.chareditor.domain.math.SplineMath
 import com.resomi.chareditor.domain.model.CanvasSpec
@@ -51,7 +52,7 @@ fun DrawScope.drawCachedStrokes(
     inkColor: Color,
     reusablePath: Path,
     strokeWidthCanvasUnits: Float = CanvasSpec.DEFAULT_STROKE_WIDTH,
-    selectedStrokeIndex: Int? = null,
+    selectedStrokeIndices: Set<Int> = emptySet(),
     selectedStrokeColor: Color = StudioPalette.SelectionAccent,
     inProgressDots: List<Pt>? = null,
     inProgressColor: Color = inkColor.copy(alpha = 0.7f),
@@ -68,13 +69,78 @@ fun DrawScope.drawCachedStrokes(
 
     for (idx in cachedStrokes.indices) {
         val geom = cachedStrokes[idx]
-        val color = if (idx == selectedStrokeIndex) selectedStrokeColor else inkColor
+        val color = if (idx in selectedStrokeIndices) selectedStrokeColor else inkColor
         drawGeometry(geom.segments, geom.singlePoint, scale, color, strokeStyle, reusablePath)
     }
     if (!inProgressDots.isNullOrEmpty()) {
         val liveSegments = SplineMath.computeSegments(inProgressDots)
         val liveSingle = if (liveSegments.isEmpty()) inProgressDots.firstOrNull() else null
         drawGeometry(liveSegments, liveSingle, scale, inProgressColor, strokeStyle, reusablePath)
+    }
+}
+
+/**
+ * Draws the Select/Transform bounding box, corner/edge scale handles, and top rotation handle.
+ */
+fun DrawScope.drawTransformOverlay(
+    bounds: BoundingBox,
+    viewportZoom: Float,
+) {
+    val scale = size.minDimension / CanvasSpec.GRID_SIZE.toFloat()
+    if (scale <= 0f) return
+    val zoom = viewportZoom.coerceAtLeast(1f)
+    val lineWidth = (1.6f * scale / zoom).coerceAtLeast(1f / zoom)
+    val handleHalf = (5.5f * scale / zoom).coerceAtLeast(3f / zoom)
+    val rotateOffset = SelectTransformMath.rotateHandleOffset(zoom)
+
+    val left = bounds.minX * scale
+    val top = bounds.minY * scale
+    val right = bounds.maxX * scale
+    val bottom = bounds.maxY * scale
+    val boxW = (right - left).coerceAtLeast(1f)
+    val boxH = (bottom - top).coerceAtLeast(1f)
+
+    val dash = PathEffect.dashPathEffect(floatArrayOf(6f * lineWidth, 4f * lineWidth), 0f)
+    drawRect(
+        color = StudioPalette.SelectionAccent,
+        topLeft = Offset(left, top),
+        size = Size(boxW, boxH),
+        style = ComposeStroke(width = lineWidth, pathEffect = dash),
+    )
+
+    // Adaptive rotation handle + stem (suppressed on 1-point strokes, flipped below when top clips).
+    if (SelectTransformMath.hasRotateHandle(bounds)) {
+        val rot = SelectTransformMath.rotateHandlePlacement(bounds, rotateOffset)
+        val stemStart = Offset((rot.stemAnchorX * scale).toFloat(), (rot.stemAnchorY * scale).toFloat())
+        val rotOffset = Offset((rot.handleX * scale).toFloat(), (rot.handleY * scale).toFloat())
+        drawLine(
+            color = StudioPalette.SelectionAccent,
+            start = stemStart,
+            end = rotOffset,
+            strokeWidth = lineWidth,
+        )
+        drawCircle(color = StudioPalette.NodeFill, radius = handleHalf * 1.15f, center = rotOffset)
+        drawCircle(
+            color = StudioPalette.SelectionAccent,
+            radius = handleHalf * 1.15f,
+            center = rotOffset,
+            style = ComposeStroke(width = lineWidth * 1.3f),
+        )
+    }
+
+    // Active non-degenerate corner and edge scale handles.
+    val handleSize = Size(handleHalf * 2f, handleHalf * 2f)
+    for ((_, pos) in SelectTransformMath.activeScaleHandlePositions(bounds)) {
+        val hx = (pos.first * scale).toFloat()
+        val hy = (pos.second * scale).toFloat()
+        val topLeft = Offset(hx - handleHalf, hy - handleHalf)
+        drawRect(color = StudioPalette.NodeFill, topLeft = topLeft, size = handleSize)
+        drawRect(
+            color = StudioPalette.SelectionAccent,
+            topLeft = topLeft,
+            size = handleSize,
+            style = ComposeStroke(width = lineWidth * 1.3f),
+        )
     }
 }
 

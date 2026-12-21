@@ -29,10 +29,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.resomi.chareditor.domain.math.BoundingBox
 import com.resomi.chareditor.domain.math.HitTestMath
 import com.resomi.chareditor.domain.math.NodeEditHit
 import com.resomi.chareditor.domain.model.Pt
@@ -42,18 +44,16 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Square 512x512 calligraphy stage with unified gesture arbitration:
- * - Draw mode: 1-pointer finger/mouse drawing with historical move samples + zoom-aware lift stabilization.
- * - Nodes mode: zoom-invariant hit-testing (24dp touch / 10dp mouse), slop-gated relative node drag, and curve insert.
- * - Any >= 2-pointer gesture cancels provisional draw/drag edits cleanly and performs centroid-anchored pinch/pan.
- * - Mouse scroll-wheel performs proportional cursor-centered zoom on Android Desktop.
+ * Square 512x512 calligraphy stage with unified gesture arbitration across Draw, Select/Transform,
+ * and Node Edit modes plus centroid-anchored pinch/pan and Desktop scroll-wheel zoom.
  */
 @Composable
 fun CalligraphyCanvas(
     strokes: List<Stroke>,
     activeTool: EditorTool,
-    selectedStrokeIndex: Int?,
+    selectedStrokeIndices: Set<Int>,
     selectedNodeIndex: Int?,
+    selectedStrokesBounds: BoundingBox?,
     isNodeDragActive: Boolean,
     ghostOverlayDots: List<Pt>?,
     guides: GuideConfig,
@@ -61,6 +61,11 @@ fun CalligraphyCanvas(
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
     onSelectStroke: (Int?, Int?) -> Unit,
+    onToggleStrokeSelection: (Int, Boolean) -> Unit,
+    onBeginTransform: () -> Unit,
+    onPreviewTransform: (TransformHandle, Double, Double, Double, Double) -> Unit,
+    onCommitTransform: () -> Unit,
+    onCancelTransform: () -> Unit,
     onBeginNodeDrag: (Int, Int) -> Unit,
     onPreviewMoveNode: (Int, Int, Pt) -> Unit,
     onCommitNodeDrag: () -> Unit,
@@ -70,11 +75,17 @@ fun CalligraphyCanvas(
 ) {
     val latestStrokes by rememberUpdatedState(strokes)
     val latestTool by rememberUpdatedState(activeTool)
-    val latestSelectedStroke by rememberUpdatedState(selectedStrokeIndex)
+    val latestSelectedStroke by rememberUpdatedState(selectedStrokeIndices.singleOrNull())
+    val latestSelectedBounds by rememberUpdatedState(selectedStrokesBounds)
     val latestViewport by rememberUpdatedState(viewport)
     val latestOnUpdateViewport by rememberUpdatedState(onUpdateViewport)
     val latestOnStrokeCommitted by rememberUpdatedState(onStrokeCommitted)
     val latestOnSelectStroke by rememberUpdatedState(onSelectStroke)
+    val latestOnToggleStrokeSelection by rememberUpdatedState(onToggleStrokeSelection)
+    val latestOnBeginTransform by rememberUpdatedState(onBeginTransform)
+    val latestOnPreviewTransform by rememberUpdatedState(onPreviewTransform)
+    val latestOnCommitTransform by rememberUpdatedState(onCommitTransform)
+    val latestOnCancelTransform by rememberUpdatedState(onCancelTransform)
     val latestOnBeginNodeDrag by rememberUpdatedState(onBeginNodeDrag)
     val latestOnPreviewMoveNode by rememberUpdatedState(onPreviewMoveNode)
     val latestOnCommitNodeDrag by rememberUpdatedState(onCommitNodeDrag)
@@ -140,13 +151,14 @@ fun CalligraphyCanvas(
                         }
                     }
                 }.pointerInput(activeTool) {
-                    // Unified Draw / Node Edit + 2-finger pinch-zoom/pan arbiter.
+                    // Unified Draw / Select / Node Edit + 2-finger pinch-zoom/pan arbiter.
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         val isTouch = firstDown.type == PointerType.Touch
                         val tapSlopPx = if (isTouch) touchTapSlopPx else mouseTapSlopPx
                         val isPrimaryAllowed =
                             firstDown.type != PointerType.Mouse || currentEvent.buttons.isPrimaryPressed
+                        val shiftHeldAtDown = currentEvent.keyboardModifiers.isShiftPressed
                         val toolAtDown = latestTool
                         val sideAtDown = stageSizePx
 
@@ -164,6 +176,12 @@ fun CalligraphyCanvas(
                         var dragStartCanvasX = 0.0
                         var dragStartCanvasY = 0.0
                         var isNodeDragging = false
+
+                        // Select / Transform gesture state.
+                        var candidateHandle: TransformHandle? = null
+                        var tappedStrokeIdx: Int? = null
+                        var isTransforming = false
+
                         var movedBeyondTapSlop = false
 
                         try {
@@ -176,6 +194,34 @@ fun CalligraphyCanvas(
                                     )
                                 samples.add(TimedTouchSample(startPt, firstDown.uptimeMillis))
                                 inProgressDots = listOf(startPt)
+                            } else if (toolAtDown == EditorTool.SELECT && isPrimaryAllowed && sideAtDown > 0f) {
+                                val vp = latestViewport
+                                val exact = vp.screenToCanvasExact(firstDown.position.x, firstDown.position.y, sideAtDown)
+                                val hitRadius = vp.pxToCanvasUnits(if (isTouch) touchHitPx else mouseHitPx, sideAtDown)
+                                dragStartCanvasX = exact.x
+                                dragStartCanvasY = exact.y
+                                val bounds = latestSelectedBounds
+                                if (bounds != null && !shiftHeldAtDown) {
+                                    val rotateOffset = SelectTransformMath.rotateHandleOffset(vp.zoom)
+                                    candidateHandle =
+                                        SelectTransformMath.hitTestHandle(
+                                            bounds = bounds,
+                                            x = exact.x,
+                                            y = exact.y,
+                                            hitRadius = hitRadius,
+                                            rotateOffset = rotateOffset,
+                                        )
+                                }
+                                val strokeHit =
+                                    HitTestMath.resolveNodeEditHit(
+                                        strokes = latestStrokes,
+                                        selectedStrokeIndex = null,
+                                        x = exact.x,
+                                        y = exact.y,
+                                        nodeHitRadius = hitRadius,
+                                        curveHitRadius = hitRadius,
+                                    )
+                                tappedStrokeIdx = (strokeHit as? NodeEditHit.OtherStroke)?.strokeIndex
                             } else if (toolAtDown == EditorTool.NODES && isPrimaryAllowed && sideAtDown > 0f) {
                                 val vp = latestViewport
                                 val exact = vp.screenToCanvasExact(firstDown.position.x, firstDown.position.y, sideAtDown)
@@ -216,7 +262,7 @@ fun CalligraphyCanvas(
                                 val pressedChanges = event.changes.filter { it.pressed }
 
                                 if (pressedChanges.size >= 2) {
-                                    // Cancel any provisional draw or node drag immediately on 2nd finger down.
+                                    // Cancel any provisional draw, transform, or node drag on 2nd finger down.
                                     if (isDrawing) {
                                         isDrawing = false
                                         samples.clear()
@@ -227,10 +273,16 @@ fun CalligraphyCanvas(
                                         loupeState = null
                                         latestOnCancelNodeDrag()
                                     }
+                                    if (isTransforming) {
+                                        isTransforming = false
+                                        latestOnCancelTransform()
+                                    }
                                     candidateDragStrokeIdx = -1
                                     candidateDragDotIdx = -1
                                     dragStartNodePt = null
                                     pendingNodeHit = null
+                                    candidateHandle = null
+                                    tappedStrokeIdx = null
                                     isMultiTouch = true
                                     val zoomChange = event.calculateZoom()
                                     val panChange = event.calculatePan()
@@ -279,6 +331,39 @@ fun CalligraphyCanvas(
                                         inProgressDots = samples.map { it.pt }
                                         active.consume()
                                     }
+                                } else if (toolAtDown == EditorTool.SELECT && isPrimaryAllowed && stageSizePx > 0f) {
+                                    val active = event.changes.firstOrNull { it.id == firstDown.id }
+                                    if (active != null) {
+                                        val distPx =
+                                            hypot(
+                                                (active.position.x - firstDown.position.x).toDouble(),
+                                                (active.position.y - firstDown.position.y).toDouble(),
+                                            )
+                                        if (distPx > tapSlopPx) {
+                                            movedBeyondTapSlop = true
+                                        }
+                                        val handle = candidateHandle
+                                        if (movedBeyondTapSlop && handle != null && active.pressed) {
+                                            if (!isTransforming) {
+                                                isTransforming = true
+                                                latestOnBeginTransform()
+                                            }
+                                            val curExact =
+                                                latestViewport.screenToCanvasExact(
+                                                    active.position.x,
+                                                    active.position.y,
+                                                    stageSizePx,
+                                                )
+                                            latestOnPreviewTransform(
+                                                handle,
+                                                dragStartCanvasX,
+                                                dragStartCanvasY,
+                                                curExact.x,
+                                                curExact.y,
+                                            )
+                                            active.consume()
+                                        }
+                                    }
                                 } else if (toolAtDown == EditorTool.NODES && isPrimaryAllowed && stageSizePx > 0f) {
                                     val active = event.changes.firstOrNull { it.id == firstDown.id }
                                     if (active != null) {
@@ -306,7 +391,6 @@ fun CalligraphyCanvas(
                                                     active.position.y,
                                                     stageSizePx,
                                                 )
-                                            // Relative drag preserves touch-down offset so the node never jumps.
                                             val target =
                                                 Pt(
                                                     x = (startPt.x + (curExact.x - dragStartCanvasX)).roundToInt(),
@@ -349,6 +433,18 @@ fun CalligraphyCanvas(
                                     if (stabilized.size >= 2) {
                                         latestOnStrokeCommitted(stabilized)
                                     }
+                                } else if (toolAtDown == EditorTool.SELECT && isPrimaryAllowed) {
+                                    if (isTransforming) {
+                                        isTransforming = false
+                                        latestOnCommitTransform()
+                                    } else if (!movedBeyondTapSlop) {
+                                        val hitStroke = tappedStrokeIdx
+                                        if (hitStroke != null) {
+                                            latestOnToggleStrokeSelection(hitStroke, shiftHeldAtDown)
+                                        } else if (candidateHandle == null && !shiftHeldAtDown) {
+                                            latestOnSelectStroke(null, null)
+                                        }
+                                    }
                                 } else if (toolAtDown == EditorTool.NODES && isPrimaryAllowed) {
                                     if (isNodeDragging) {
                                         isNodeDragging = false
@@ -365,15 +461,24 @@ fun CalligraphyCanvas(
                                         }
                                     }
                                 }
-                            } else if (isNodeDragging) {
-                                isNodeDragging = false
-                                latestOnCancelNodeDrag()
+                            } else {
+                                if (isNodeDragging) {
+                                    isNodeDragging = false
+                                    latestOnCancelNodeDrag()
+                                }
+                                if (isTransforming) {
+                                    isTransforming = false
+                                    latestOnCancelTransform()
+                                }
                             }
                         } finally {
                             inProgressDots = null
                             loupeState = null
                             if (isNodeDragging) {
                                 latestOnCancelNodeDrag()
+                            }
+                            if (isTransforming) {
+                                latestOnCancelTransform()
                             }
                         }
                     }
@@ -394,34 +499,46 @@ fun CalligraphyCanvas(
             if (cachedGhost != null) {
                 drawGhostStroke(ghostGeometry = cachedGhost, reusablePath = reusablePath)
             }
-            val highlightIdx = if (activeTool == EditorTool.NODES) selectedStrokeIndex else null
+            val highlighted =
+                if (activeTool == EditorTool.NODES || activeTool == EditorTool.SELECT) {
+                    selectedStrokeIndices
+                } else {
+                    emptySet()
+                }
             drawCachedStrokes(
                 cachedStrokes = cachedStrokes,
                 inkColor = StudioPalette.InkLight,
                 reusablePath = reusablePath,
-                selectedStrokeIndex = highlightIdx,
+                selectedStrokeIndices = highlighted,
                 inProgressDots = inProgressDots,
             )
-            if (activeTool == EditorTool.NODES && selectedStrokeIndex != null) {
-                strokes.getOrNull(selectedStrokeIndex)?.let { selected ->
-                    drawStrokeNodes(
-                        stroke = selected,
-                        selectedNodeIndex = selectedNodeIndex,
-                        viewportZoom = viewport.zoom,
-                    )
+            if (activeTool == EditorTool.SELECT && selectedStrokesBounds != null) {
+                drawTransformOverlay(bounds = selectedStrokesBounds, viewportZoom = viewport.zoom)
+            }
+            if (activeTool == EditorTool.NODES) {
+                val singleIdx = selectedStrokeIndices.singleOrNull()
+                if (singleIdx != null) {
+                    strokes.getOrNull(singleIdx)?.let { selected ->
+                        drawStrokeNodes(
+                            stroke = selected,
+                            selectedNodeIndex = selectedNodeIndex,
+                            viewportZoom = viewport.zoom,
+                        )
+                    }
                 }
             }
         }
 
         val activeLoupe = loupeState
-        if (activeLoupe != null && activeTool == EditorTool.NODES && isNodeDragActive) {
+        val singleSelectedIdx = selectedStrokeIndices.singleOrNull()
+        if (activeLoupe != null && activeTool == EditorTool.NODES && isNodeDragActive && singleSelectedIdx != null) {
             MagnifierLoupe(
                 loupeState = activeLoupe,
                 stageSizePx = stageSizePx,
                 viewportZoom = viewport.zoom,
                 strokes = strokes,
                 cachedStrokes = cachedStrokes,
-                selectedStrokeIndex = selectedStrokeIndex,
+                selectedStrokeIndex = singleSelectedIdx,
                 selectedNodeIndex = selectedNodeIndex,
                 guides = guides,
                 modifier =

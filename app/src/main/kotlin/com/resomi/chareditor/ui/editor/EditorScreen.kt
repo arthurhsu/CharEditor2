@@ -66,6 +66,11 @@ fun EditorScreen(
     onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
     onSelectStroke: (Int?, Int?) -> Unit,
+    onToggleStrokeSelection: (Int, Boolean) -> Unit,
+    onBeginTransform: () -> Unit,
+    onPreviewTransform: (TransformHandle, Double, Double, Double, Double) -> Unit,
+    onCommitTransform: () -> Unit,
+    onCancelTransform: () -> Unit,
     onBeginNodeDrag: (Int, Int) -> Unit,
     onPreviewMoveNode: (Int, Int, Pt) -> Unit,
     onCommitNodeDrag: () -> Unit,
@@ -136,6 +141,11 @@ fun EditorScreen(
                         onResetViewport = onResetViewport,
                         onStrokeCommitted = onStrokeCommitted,
                         onSelectStroke = onSelectStroke,
+                        onToggleStrokeSelection = onToggleStrokeSelection,
+                        onBeginTransform = onBeginTransform,
+                        onPreviewTransform = onPreviewTransform,
+                        onCommitTransform = onCommitTransform,
+                        onCancelTransform = onCancelTransform,
                         onBeginNodeDrag = onBeginNodeDrag,
                         onPreviewMoveNode = onPreviewMoveNode,
                         onCommitNodeDrag = onCommitNodeDrag,
@@ -228,6 +238,11 @@ private fun LeftStudioRail(
             label = "Draw",
             selected = uiState.activeTool == EditorTool.DRAW,
             onClick = { onSelectTool(EditorTool.DRAW) },
+        )
+        RailToolButton(
+            label = "Select",
+            selected = uiState.activeTool == EditorTool.SELECT,
+            onClick = { onSelectTool(EditorTool.SELECT) },
         )
         RailToolButton(
             label = "Nodes",
@@ -377,6 +392,11 @@ private fun CenterCanvasStage(
     onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
     onSelectStroke: (Int?, Int?) -> Unit,
+    onToggleStrokeSelection: (Int, Boolean) -> Unit,
+    onBeginTransform: () -> Unit,
+    onPreviewTransform: (TransformHandle, Double, Double, Double, Double) -> Unit,
+    onCommitTransform: () -> Unit,
+    onCancelTransform: () -> Unit,
     onBeginNodeDrag: (Int, Int) -> Unit,
     onPreviewMoveNode: (Int, Int, Pt) -> Unit,
     onCommitNodeDrag: () -> Unit,
@@ -419,11 +439,18 @@ private fun CenterCanvasStage(
             }
         }
 
-        if (uiState.activeTool == EditorTool.NODES) {
-            NodeEditContextBar(
-                uiState = uiState,
-                onDeleteSelectedNodeOrStroke = onDeleteSelectedNodeOrStroke,
-            )
+        when (uiState.activeTool) {
+            EditorTool.NODES ->
+                NodeEditContextBar(
+                    uiState = uiState,
+                    onDeleteSelectedNodeOrStroke = onDeleteSelectedNodeOrStroke,
+                )
+            EditorTool.SELECT ->
+                SelectContextBar(
+                    selectedCount = uiState.selectedStrokeIndices.size,
+                    onDeleteSelected = onDeleteSelectedNodeOrStroke,
+                )
+            EditorTool.DRAW -> Unit
         }
 
         BoxWithConstraints(
@@ -434,8 +461,9 @@ private fun CenterCanvasStage(
             CalligraphyCanvas(
                 strokes = uiState.displayStrokes,
                 activeTool = uiState.activeTool,
-                selectedStrokeIndex = uiState.selectedStrokeIndex,
+                selectedStrokeIndices = uiState.selectedStrokeIndices,
                 selectedNodeIndex = uiState.selectedNodeIndex,
+                selectedStrokesBounds = uiState.selectedStrokesBounds,
                 isNodeDragActive = uiState.activeNodeDrag != null,
                 ghostOverlayDots = uiState.ghostOverlayDots,
                 guides = uiState.guides,
@@ -443,6 +471,11 @@ private fun CenterCanvasStage(
                 onUpdateViewport = onUpdateViewport,
                 onStrokeCommitted = onStrokeCommitted,
                 onSelectStroke = onSelectStroke,
+                onToggleStrokeSelection = onToggleStrokeSelection,
+                onBeginTransform = onBeginTransform,
+                onPreviewTransform = onPreviewTransform,
+                onCommitTransform = onCommitTransform,
+                onCancelTransform = onCancelTransform,
                 onBeginNodeDrag = onBeginNodeDrag,
                 onPreviewMoveNode = onPreviewMoveNode,
                 onCommitNodeDrag = onCommitNodeDrag,
@@ -450,6 +483,41 @@ private fun CenterCanvasStage(
                 onInsertNodeOnCurve = onInsertNodeOnCurve,
                 modifier = Modifier.size(stageSide),
             )
+        }
+    }
+}
+
+@Composable
+private fun SelectContextBar(
+    selectedCount: Int,
+    onDeleteSelected: () -> Unit,
+) {
+    val statusText =
+        when (selectedCount) {
+            0 -> "Tap stroke(s) to select (Shift-tap for multi)"
+            1 -> "1 stroke selected · Drag box or handles to transform"
+            else -> "$selectedCount strokes selected · Drag box or handles to transform"
+        }
+    Row(
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (selectedCount > 0) {
+            TextButton(onClick = onDeleteSelected) {
+                Text(
+                    text = if (selectedCount == 1) "Delete Stroke" else "Delete ($selectedCount)",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }
@@ -551,7 +619,9 @@ private fun RightStudioPanel(
 
             HorizontalDivider()
 
+            val isTransientPreview = uiState.isTransientEditActive
             val selectedStroke = uiState.selectedStroke
+            val selectedCount = uiState.selectedStrokeIndices.size
             if (selectedStroke != null) {
                 SimplifyBar(
                     baselinePointCount = uiState.simplifyBaselinePointCount,
@@ -559,7 +629,7 @@ private fun RightStudioPanel(
                     maxErrorPx = uiState.effectiveSimplifyError,
                     tolerance = uiState.effectiveSimplifyTolerance,
                     hasRawDetailRecovery = uiState.hasRawDetailRecovery,
-                    isTransientPreview = uiState.simplifyPreview != null || uiState.liveDragStrokes != null,
+                    isTransientPreview = isTransientPreview,
                     onToleranceChange = onPreviewSimplify,
                     onToleranceCommit = onCommitSimplify,
                     onCancelPreview = onCancelSimplify,
@@ -576,7 +646,13 @@ private fun RightStudioPanel(
                     }
                 NudgePad(
                     targetLabel = nudgeLabel,
-                    enabled = uiState.simplifyPreview == null && uiState.liveDragStrokes == null,
+                    enabled = !isTransientPreview,
+                    onNudge = onNudgeSelection,
+                )
+            } else if (selectedCount > 1) {
+                NudgePad(
+                    targetLabel = "Nudge $selectedCount Strokes",
+                    enabled = !isTransientPreview,
                     onNudge = onNudgeSelection,
                 )
             } else {
