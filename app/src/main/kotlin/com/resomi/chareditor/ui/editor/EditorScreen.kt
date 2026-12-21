@@ -43,10 +43,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.ui.browser.OpenCharDialog
 import com.resomi.chareditor.ui.panels.PreviewStrip
+import com.resomi.chareditor.ui.panels.SimplifyBar
 import kotlin.math.roundToInt
 
 private val COMPACT_WIDTH_BREAKPOINT = 600.dp
@@ -71,6 +71,9 @@ fun EditorScreen(
     onCancelNodeDrag: () -> Unit,
     onInsertNodeOnCurve: (Int, Int, Pt) -> Unit,
     onDeleteSelectedNodeOrStroke: () -> Unit,
+    onPreviewSimplify: (Double) -> Unit,
+    onCommitSimplify: () -> Unit,
+    onCancelSimplify: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onTogglePreviewBackground: () -> Unit,
     onToggleRightPanel: (Boolean?) -> Unit,
@@ -144,6 +147,9 @@ fun EditorScreen(
                         VerticalDivider()
                         RightStudioPanel(
                             uiState = uiState,
+                            onPreviewSimplify = onPreviewSimplify,
+                            onCommitSimplify = onCommitSimplify,
+                            onCancelSimplify = onCancelSimplify,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -161,6 +167,9 @@ fun EditorScreen(
                     ) {
                         RightStudioPanel(
                             uiState = uiState,
+                            onPreviewSimplify = onPreviewSimplify,
+                            onCommitSimplify = onCommitSimplify,
+                            onCancelSimplify = onCancelSimplify,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -421,6 +430,7 @@ private fun CenterCanvasStage(
                 selectedStrokeIndex = uiState.selectedStrokeIndex,
                 selectedNodeIndex = uiState.selectedNodeIndex,
                 isNodeDragActive = uiState.activeNodeDrag != null,
+                ghostOverlayDots = uiState.ghostOverlayDots,
                 guides = uiState.guides,
                 viewport = uiState.viewport,
                 onUpdateViewport = onUpdateViewport,
@@ -482,6 +492,9 @@ private fun NodeEditContextBar(
 @Composable
 private fun RightStudioPanel(
     uiState: EditorUiState,
+    onPreviewSimplify: (Double) -> Unit,
+    onCommitSimplify: () -> Unit,
+    onCancelSimplify: () -> Unit,
     onToggleBackground: () -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
@@ -529,11 +542,25 @@ private fun RightStudioPanel(
 
             HorizontalDivider()
 
-            Text(
-                text = "Auto-Simplify: ${StrokeSimplifier.DEFAULT_TOLERANCE}px tolerance",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            val selectedStroke = uiState.selectedStroke
+            if (selectedStroke != null) {
+                SimplifyBar(
+                    baselinePointCount = uiState.simplifyBaselinePointCount,
+                    currentPointCount = selectedStroke.dots.size,
+                    maxErrorPx = uiState.effectiveSimplifyError,
+                    tolerance = uiState.effectiveSimplifyTolerance,
+                    hasRawDetailRecovery = uiState.hasRawDetailRecovery,
+                    onToleranceChange = onPreviewSimplify,
+                    onToleranceCommit = onCommitSimplify,
+                    onCancelPreview = onCancelSimplify,
+                )
+            } else {
+                Text(
+                    text = "Draw or select a stroke to optimize points",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

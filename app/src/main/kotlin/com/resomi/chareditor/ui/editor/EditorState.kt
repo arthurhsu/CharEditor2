@@ -4,6 +4,7 @@ import com.resomi.chareditor.data.local.DraftEntity
 import com.resomi.chareditor.domain.history.EditorSnapshot
 import com.resomi.chareditor.domain.history.UndoRedoHistory
 import com.resomi.chareditor.domain.math.PointD
+import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.model.CanvasSpec
 import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.Character
@@ -18,6 +19,16 @@ enum class EditorTool {
     DRAW,
     NODES,
 }
+
+data class SimplifyPreviewState(
+    val strokeIndex: Int,
+    val baselineDots: List<Pt>,
+    val tolerance: Double,
+    val previewDots: List<Pt>,
+    val maxError: Double,
+)
+
+const val MAX_SIMPLIFY_TOLERANCE: Double = 10.0
 
 data class GuideConfig(
     val showMiZiGe: Boolean = true,
@@ -194,6 +205,10 @@ data class EditorUiState(
     val selectedNodeIndex: Int? = null,
     val activeNodeDrag: Pair<Int, Int>? = null,
     val liveDragStrokes: List<Stroke>? = null,
+    val activeStrokeRawDots: Pair<Int, List<Pt>>? = null,
+    val simplifyTolerance: Double = StrokeSimplifier.DEFAULT_TOLERANCE,
+    val lastSimplifyError: Double = 0.0,
+    val simplifyPreview: SimplifyPreviewState? = null,
     val guides: GuideConfig = GuideConfig(),
     val viewport: CanvasViewport = CanvasViewport(),
     val darkPreviewBackground: Boolean = false,
@@ -203,13 +218,34 @@ data class EditorUiState(
     val character: Character get() = history.current.character
     val activeGlyphIndex: Int get() = history.current.activeGlyphIndex
     val activeGlyph: Glyph get() = character.glyphs[activeGlyphIndex]
-    val displayStrokes: List<Stroke> get() = liveDragStrokes ?: activeGlyph.strokes
+    val displayStrokes: List<Stroke>
+        get() {
+            if (liveDragStrokes != null) return liveDragStrokes
+            val preview = simplifyPreview ?: return activeGlyph.strokes
+            if (preview.strokeIndex !in activeGlyph.strokes.indices) return activeGlyph.strokes
+            return activeGlyph.strokes.mapIndexed { idx, stroke ->
+                if (idx == preview.strokeIndex) stroke.copy(dots = preview.previewDots) else stroke
+            }
+        }
     val selectedStroke: Stroke? get() = selectedStrokeIndex?.let { displayStrokes.getOrNull(it) }
     val selectedNode: Pt?
         get() {
             val stroke = selectedStroke ?: return null
             return selectedNodeIndex?.let { stroke.dots.getOrNull(it) }
         }
+    val ghostOverlayDots: List<Pt>? get() = simplifyPreview?.baselineDots
+    val hasRawDetailRecovery: Boolean
+        get() = activeStrokeRawDots != null && activeStrokeRawDots.first == selectedStrokeIndex
+    val simplifyBaselinePointCount: Int
+        get() {
+            val preview = simplifyPreview
+            if (preview != null && preview.strokeIndex == selectedStrokeIndex) return preview.baselineDots.size
+            val raw = activeStrokeRawDots
+            if (raw != null && raw.first == selectedStrokeIndex) return raw.second.size
+            return selectedStroke?.dots?.size ?: 0
+        }
+    val effectiveSimplifyTolerance: Double get() = simplifyPreview?.tolerance ?: simplifyTolerance
+    val effectiveSimplifyError: Double get() = simplifyPreview?.maxError ?: lastSimplifyError
 
     /** True when deleting the current selection removes the entire stroke rather than a single node. */
     val deletesWholeStrokeOnDelete: Boolean
