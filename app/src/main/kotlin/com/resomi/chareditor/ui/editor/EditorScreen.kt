@@ -48,11 +48,14 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.ui.browser.BrowserCallbacks
 import com.resomi.chareditor.ui.browser.CharacterBrowserPanel
 import com.resomi.chareditor.ui.browser.OpenCharDialog
+import com.resomi.chareditor.ui.browser.PublishQueueCallbacks
+import com.resomi.chareditor.ui.browser.PublishQueueDialog
 import com.resomi.chareditor.ui.panels.GlyphVariantBar
 import com.resomi.chareditor.ui.panels.NudgePad
 import com.resomi.chareditor.ui.panels.PreviewStrip
@@ -112,18 +115,21 @@ fun EditorScreen(
     modifier: Modifier = Modifier,
     browserCallbacks: BrowserCallbacks = BrowserCallbacks(),
     settingsCallbacks: SettingsCallbacks = SettingsCallbacks(),
+    publishQueueCallbacks: PublishQueueCallbacks = PublishQueueCallbacks(),
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val rootFocusRequester = remember { FocusRequester() }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var showOpenDialog by rememberSaveable { mutableStateOf(false) }
     var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
+    var showPublishQueueDialog by rememberSaveable { mutableStateOf(false) }
     var compactPanelOpen by rememberSaveable { mutableStateOf(false) }
     var rightPanelTab by rememberSaveable { mutableStateOf(RightPanelTab.INSPECT) }
     var isBrowserSearchFocused by remember { mutableStateOf(false) }
     var isSpacePanPressed by remember { mutableStateOf(false) }
 
-    val suppressTextKeys = showOpenDialog || showSettingsDialog || isBrowserSearchFocused
+    val suppressTextKeys =
+        showOpenDialog || showSettingsDialog || showPublishQueueDialog || isBrowserSearchFocused
 
     LaunchedEffect(windowFocused, suppressTextKeys) {
         if (!windowFocused || suppressTextKeys) {
@@ -191,6 +197,8 @@ fun EditorScreen(
                         onRedo = onRedo,
                         onUpdateGuides = onUpdateGuides,
                         onOpenChars = { showOpenDialog = true },
+                        onToggleReady = publishQueueCallbacks.onToggleCurrentReady,
+                        onOpenPublishQueue = { showPublishQueueDialog = true },
                         onExportJson = onExportJsonClick,
                         onOpenSettings = { showSettingsDialog = true },
                     )
@@ -309,6 +317,15 @@ fun EditorScreen(
             onDismiss = { showSettingsDialog = false },
         )
     }
+
+    if (showPublishQueueDialog) {
+        PublishQueueDialog(
+            readyDrafts = uiState.readyDrafts,
+            onOpenDraft = onOpenDraft,
+            onUnmarkReady = { code -> publishQueueCallbacks.onSetDraftReady(code, false) },
+            onDismiss = { showPublishQueueDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -319,6 +336,8 @@ private fun LeftStudioRail(
     onRedo: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onOpenChars: () -> Unit,
+    onToggleReady: () -> Unit,
+    onOpenPublishQueue: () -> Unit,
     onExportJson: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -397,6 +416,37 @@ private fun LeftStudioRail(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Chars", maxLines = 1)
+        }
+        val isReady = uiState.charStatus == CharStatus.READY_TO_PUBLISH
+        if (isReady) {
+            Button(
+                onClick = onToggleReady,
+                enabled = uiState.canToggleReady,
+                contentPadding = RAIL_BUTTON_PADDING,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Ready ✓", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+        } else {
+            OutlinedButton(
+                onClick = onToggleReady,
+                enabled = uiState.canToggleReady,
+                contentPadding = RAIL_BUTTON_PADDING,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Ready", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+        }
+        OutlinedButton(
+            onClick = onOpenPublishQueue,
+            contentPadding = RAIL_BUTTON_PADDING,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "PR (${uiState.readyCount})",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
         }
         OutlinedButton(
             onClick = onExportJson,

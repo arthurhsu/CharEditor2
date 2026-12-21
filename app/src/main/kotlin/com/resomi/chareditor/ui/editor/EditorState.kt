@@ -282,4 +282,14 @@ data class EditorUiState(
         }
     val canUndo: Boolean get() = history.canUndo
     val canRedo: Boolean get() = history.canRedo
+    val readyDrafts: List<DraftEntity> get() = drafts.filter { it.status == CharStatus.READY_TO_PUBLISH }
+    val readyCount: Int get() = readyDrafts.size
+    val canMarkCurrentReady: Boolean
+        get() =
+            charStatus == CharStatus.DRAFT &&
+                (isPersistedDraft || hasLocalEdits) &&
+                character.glyphs.any { it.strokes.isNotEmpty() }
+    val canUnmarkCurrentReady: Boolean
+        get() = charStatus == CharStatus.READY_TO_PUBLISH && isPersistedDraft
+    val canToggleReady: Boolean get() = !isTransientEditActive && (canMarkCurrentReady || canUnmarkCurrentReady)
 }
