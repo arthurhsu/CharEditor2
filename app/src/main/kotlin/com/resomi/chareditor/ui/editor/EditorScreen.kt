@@ -122,6 +122,7 @@ fun EditorScreen(
     publishQueueCallbacks: PublishQueueCallbacks = PublishQueueCallbacks(),
     driveSyncCallbacks: DriveSyncCallbacks = DriveSyncCallbacks(),
     strokeListCallbacks: StrokeListCallbacks = StrokeListCallbacks(),
+    underlayCallbacks: UnderlayCallbacks = UnderlayCallbacks(),
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val rootFocusRequester = remember { FocusRequester() }
@@ -207,6 +208,7 @@ fun EditorScreen(
                         onUndo = onUndo,
                         onRedo = onRedo,
                         onUpdateGuides = onUpdateGuides,
+                        underlayCallbacks = underlayCallbacks,
                         onOpenChars = { showOpenDialog = true },
                         onToggleReady = publishQueueCallbacks.onToggleCurrentReady,
                         onOpenPublishQueue = { showPublishQueueDialog = true },
@@ -373,6 +375,7 @@ private fun LeftStudioRail(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
+    underlayCallbacks: UnderlayCallbacks,
     onOpenChars: () -> Unit,
     onToggleReady: () -> Unit,
     onOpenPublishQueue: () -> Unit,
@@ -380,6 +383,7 @@ private fun LeftStudioRail(
     onOpenSettings: () -> Unit,
 ) {
     var guidesMenuExpanded by remember { mutableStateOf(false) }
+    var underlayMenuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier =
@@ -442,6 +446,25 @@ private fun LeftStudioRail(
                 GuideControlsMenuContent(
                     guides = uiState.guides,
                     onUpdateGuides = onUpdateGuides,
+                )
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            RailToolButton(
+                label = "Trace",
+                selected = uiState.underlay.isEffectivelyActive,
+                onClick = { underlayMenuExpanded = true },
+            )
+            DropdownMenu(
+                expanded = underlayMenuExpanded,
+                onDismissRequest = { underlayMenuExpanded = false },
+            ) {
+                UnderlayControlsMenuContent(
+                    underlay = uiState.underlay,
+                    characterText = uiState.character.text,
+                    callbacks = underlayCallbacks,
+                    onDismiss = { underlayMenuExpanded = false },
                 )
             }
         }
@@ -589,6 +612,140 @@ private fun GuideCheckboxRow(
 }
 
 @Composable
+private fun UnderlayControlsMenuContent(
+    underlay: UnderlayConfig,
+    characterText: String,
+    callbacks: UnderlayCallbacks,
+    onDismiss: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.width(256.dp).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("Reference Underlay ($characterText)", style = MaterialTheme.typography.titleSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            PanelTabButton(
+                label = "Off",
+                selected = underlay.mode == UnderlayMode.NONE,
+                onClick = { callbacks.onUpdateUnderlay { it.copy(mode = UnderlayMode.NONE) } },
+                modifier = Modifier.weight(1f),
+            )
+            PanelTabButton(
+                label = "Font",
+                selected = underlay.mode == UnderlayMode.SYSTEM_FONT,
+                onClick = { callbacks.onUpdateUnderlay { it.copy(mode = UnderlayMode.SYSTEM_FONT) } },
+                modifier = Modifier.weight(1f),
+            )
+            PanelTabButton(
+                label = "Photo",
+                selected = underlay.mode == UnderlayMode.PHOTO,
+                onClick = {
+                    if (underlay.photoPath != null) {
+                        callbacks.onUpdateUnderlay { it.copy(mode = UnderlayMode.PHOTO) }
+                    } else {
+                        onDismiss()
+                        callbacks.onPickPhotoClick()
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    callbacks.onPickPhotoClick()
+                },
+                contentPadding = RAIL_BUTTON_PADDING,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = if (underlay.photoPath != null) "Replace Photo" else "Pick Photo",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+            }
+            if (underlay.photoPath != null) {
+                TextButton(
+                    onClick = callbacks.onClearPhoto,
+                    contentPadding = RAIL_BUTTON_PADDING,
+                ) {
+                    Text(
+                        text = "Clear",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+
+        if (underlay.isEffectivelyActive) {
+            Text(
+                text = "Opacity ${(underlay.opacity * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Slider(
+                value = underlay.opacity,
+                onValueChange = { value -> callbacks.onUpdateUnderlay { it.copy(opacity = value) } },
+                valueRange = UnderlayConfig.MIN_OPACITY..UnderlayConfig.MAX_OPACITY,
+            )
+
+            Text(
+                text = "Scale ${(underlay.scale * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Slider(
+                value = underlay.scale,
+                onValueChange = { value -> callbacks.onUpdateUnderlay { it.copy(scale = value) } },
+                valueRange = UnderlayConfig.MIN_SCALE..UnderlayConfig.MAX_SCALE,
+            )
+
+            Text(
+                text = "Offset X ${underlay.offsetX.roundToInt()}",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Slider(
+                value = underlay.offsetX,
+                onValueChange = { value -> callbacks.onUpdateUnderlay { it.copy(offsetX = value) } },
+                valueRange = -UnderlayConfig.MAX_OFFSET..UnderlayConfig.MAX_OFFSET,
+            )
+
+            Text(
+                text = "Offset Y ${underlay.offsetY.roundToInt()}",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Slider(
+                value = underlay.offsetY,
+                onValueChange = { value -> callbacks.onUpdateUnderlay { it.copy(offsetY = value) } },
+                valueRange = -UnderlayConfig.MAX_OFFSET..UnderlayConfig.MAX_OFFSET,
+            )
+
+            TextButton(
+                onClick = {
+                    callbacks.onUpdateUnderlay {
+                        it.copy(
+                            scale = UnderlayConfig.DEFAULT_SCALE,
+                            offsetX = 0f,
+                            offsetY = 0f,
+                        )
+                    }
+                },
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text("Reset Position", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
 private fun CenterCanvasStage(
     uiState: EditorUiState,
     panelVisible: Boolean,
@@ -697,6 +854,8 @@ private fun CenterCanvasStage(
                 onCommitNodeDrag = onCommitNodeDrag,
                 onCancelNodeDrag = onCancelNodeDrag,
                 onInsertNodeOnCurve = onInsertNodeOnCurve,
+                characterText = uiState.character.text,
+                underlay = uiState.underlay,
                 hiddenStrokeIndices = uiState.hiddenStrokeIndices,
                 alwaysHighlightSelection = highlightSelectionInDrawMode,
                 modifier = Modifier.size(stageSide),

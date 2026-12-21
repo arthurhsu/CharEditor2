@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -24,7 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -35,11 +38,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.resomi.chareditor.data.local.FileUnderlayStore
 import com.resomi.chareditor.domain.math.BoundingBox
 import com.resomi.chareditor.domain.math.HitTestMath
 import com.resomi.chareditor.domain.math.NodeEditHit
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -74,6 +81,8 @@ fun CalligraphyCanvas(
     onCancelNodeDrag: () -> Unit,
     onInsertNodeOnCurve: (Int, Int, Pt) -> Unit,
     modifier: Modifier = Modifier,
+    characterText: String = "",
+    underlay: UnderlayConfig = UnderlayConfig(),
     hiddenStrokeIndices: Set<Int> = emptySet(),
     alwaysHighlightSelection: Boolean = false,
 ) {
@@ -118,6 +127,25 @@ fun CalligraphyCanvas(
             ghostOverlayDots?.takeIf { it.isNotEmpty() }?.let { precomputeStrokeGeometry(listOf(Stroke(it))).firstOrNull() }
         }
     val reusablePath = remember { Path() }
+    val reusableUnderlayPaint = remember { createUnderlayFontPaint() }
+    val reusableUnderlayMetrics = remember { android.graphics.Paint.FontMetrics() }
+    val underlayPhotoBitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = underlay.mode,
+        key2 = underlay.photoPath,
+        key3 = underlay.photoVersion,
+    ) {
+        value = null
+        val path = underlay.photoPath
+        if (underlay.mode == UnderlayMode.PHOTO && !path.isNullOrBlank()) {
+            value =
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        FileUnderlayStore.decodeDownsampledBitmap(File(path))?.asImageBitmap()
+                    }.getOrNull()
+                }
+        }
+    }
     val borderColor = MaterialTheme.colorScheme.outlineVariant
 
     Box(
@@ -531,6 +559,13 @@ fun CalligraphyCanvas(
                         translationY = viewport.panNormY * size.height
                     },
         ) {
+            drawReferenceUnderlay(
+                characterText = characterText,
+                underlay = underlay,
+                photoBitmap = underlayPhotoBitmap,
+                reusableFontPaint = reusableUnderlayPaint,
+                reusableFontMetrics = reusableUnderlayMetrics,
+            )
             drawCalligraphyGuides(guides = guides, guideColor = StudioPalette.GuideSealRed)
             if (cachedGhost != null) {
                 drawGhostStroke(ghostGeometry = cachedGhost, reusablePath = reusablePath)

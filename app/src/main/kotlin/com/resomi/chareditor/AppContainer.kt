@@ -19,7 +19,9 @@ import com.resomi.chareditor.data.local.AppPrefsStore
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.local.DataStoreAppPrefsStore
 import com.resomi.chareditor.data.local.DataStoreGitHubPatStore
+import com.resomi.chareditor.data.local.FileUnderlayStore
 import com.resomi.chareditor.data.local.GitHubPatStore
+import com.resomi.chareditor.data.local.UnderlayStore
 import com.resomi.chareditor.data.repository.BatchPublishRepository
 import com.resomi.chareditor.data.repository.DriveSyncRepository
 import com.resomi.chareditor.data.repository.GitHubIndexRepository
@@ -45,6 +47,7 @@ class AppContainer(
     val driveTokenProvider: DriveTokenProvider = GmsDriveTokenProvider(context.applicationContext)
     val patStore: GitHubPatStore = DataStoreGitHubPatStore.create(context.applicationContext)
     val appPrefsStore: AppPrefsStore = DataStoreAppPrefsStore.create(context.applicationContext)
+    val underlayStore: UnderlayStore = FileUnderlayStore.create(context.applicationContext)
     val gitHubIndexRepository: GitHubIndexRepository =
         GitHubIndexRepository(
             database = database,
@@ -83,6 +86,7 @@ class AppContainer(
                     batchPublishRepository = batchPublishRepository,
                     driveSyncRepository = driveSyncRepository,
                     driveTokenProvider = driveTokenProvider,
+                    underlayStore = underlayStore,
                 ) as T
             }
         }
