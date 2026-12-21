@@ -36,6 +36,7 @@ object StudioPalette {
     val SelectionAccent: Color = Color(0xFF1E6FA8)
     val NodeFill: Color = Color(0xFFFFFFFF)
     val NodeSelectedFill: Color = Color(0xFFD94A38)
+    val SafestPruneRing: Color = Color(0xFFD9822B)
     val GhostCurve: Color = Color(0x558C2D2D)
 }
 
@@ -239,6 +240,36 @@ fun DrawScope.drawTransformOverlay(
 }
 
 /**
+ * Draws a dashed translucent marquee rectangle while drag-lassoing strokes in Select mode.
+ */
+fun DrawScope.drawSelectionLasso(
+    rect: CanvasRect,
+    viewportZoom: Float,
+) {
+    val scale = size.minDimension / CanvasSpec.GRID_SIZE.toFloat()
+    if (scale <= 0f) return
+    val zoom = viewportZoom.coerceAtLeast(1f)
+    val lineWidth = (1.5f * scale / zoom).coerceAtLeast(1f / zoom)
+    val left = (rect.left * scale).toFloat()
+    val top = (rect.top * scale).toFloat()
+    val width = ((rect.right - rect.left) * scale).toFloat().coerceAtLeast(1f / zoom)
+    val height = ((rect.bottom - rect.top) * scale).toFloat().coerceAtLeast(1f / zoom)
+
+    drawRect(
+        color = StudioPalette.SelectionAccent.copy(alpha = 0.14f),
+        topLeft = Offset(left, top),
+        size = Size(width, height),
+    )
+    val dash = PathEffect.dashPathEffect(floatArrayOf(5f * lineWidth, 4f * lineWidth), 0f)
+    drawRect(
+        color = StudioPalette.SelectionAccent,
+        topLeft = Offset(left, top),
+        size = Size(width, height),
+        style = ComposeStroke(width = lineWidth, pathEffect = dash),
+    )
+}
+
+/**
  * Draws a precomputed faint ghost baseline curve while scrubbing the Simplify tolerance slider.
  */
 fun DrawScope.drawGhostStroke(
@@ -264,12 +295,31 @@ fun DrawScope.drawStrokeNodes(
     stroke: Stroke,
     selectedNodeIndex: Int?,
     viewportZoom: Float,
+    safestPruneNodeIndex: Int? = null,
 ) {
     val scale = size.minDimension / CanvasSpec.GRID_SIZE.toFloat()
     if (scale <= 0f) return
     val zoom = viewportZoom.coerceAtLeast(1f)
     val baseRadius = (6.5f * scale / zoom).coerceAtLeast(3f / zoom)
     val borderWidth = (2.2f * scale / zoom).coerceAtLeast(1f / zoom)
+
+    if (safestPruneNodeIndex != null && safestPruneNodeIndex in stroke.dots.indices) {
+        val safePt = stroke.dots[safestPruneNodeIndex]
+        val safeCenter = Offset(safePt.x * scale, safePt.y * scale)
+        val haloRadius = baseRadius * 1.85f
+        val dash = PathEffect.dashPathEffect(floatArrayOf(4f * borderWidth, 2.5f * borderWidth), 0f)
+        drawCircle(
+            color = StudioPalette.SafestPruneRing.copy(alpha = 0.22f),
+            radius = haloRadius,
+            center = safeCenter,
+        )
+        drawCircle(
+            color = StudioPalette.SafestPruneRing,
+            radius = haloRadius,
+            center = safeCenter,
+            style = ComposeStroke(width = borderWidth * 1.1f, pathEffect = dash),
+        )
+    }
 
     // Draw unselected nodes first, then the selected node last so it is never occluded.
     for (i in stroke.dots.indices) {

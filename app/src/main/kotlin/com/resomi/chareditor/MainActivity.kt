@@ -18,6 +18,7 @@ import com.resomi.chareditor.ui.browser.BrowserCallbacks
 import com.resomi.chareditor.ui.browser.PublishQueueCallbacks
 import com.resomi.chareditor.ui.editor.EditorScreen
 import com.resomi.chareditor.ui.editor.EditorViewModel
+import com.resomi.chareditor.ui.editor.PowerToolsCallbacks
 import com.resomi.chareditor.ui.editor.UnderlayCallbacks
 import com.resomi.chareditor.ui.panels.StrokeListCallbacks
 import com.resomi.chareditor.ui.settings.DriveSyncCallbacks
@@ -177,6 +178,12 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             onClearPhoto = editorViewModel::clearUnderlayPhoto,
+                        ),
+                    powerToolsCallbacks =
+                        PowerToolsCallbacks(
+                            onSelectStrokesByLasso = editorViewModel::selectStrokesByLasso,
+                            onOptimizeAllStrokes = { editorViewModel.optimizeAllStrokesInGlyph() },
+                            onApplyNumericTransform = editorViewModel::applyNumericTransform,
                         ),
                 )
             }
