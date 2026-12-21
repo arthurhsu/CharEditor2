@@ -101,7 +101,11 @@ class EditorViewModel(
 
     fun toggleRightPanel(expanded: Boolean? = null) {
         _uiState.update { state ->
-            state.copy(rightPanelExpanded = expanded ?: !state.rightPanelExpanded)
+            val nextExpanded = expanded ?: !state.rightPanelExpanded
+            state.copy(
+                rightPanelExpanded = nextExpanded,
+                simplifyPreview = if (nextExpanded) state.simplifyPreview else null,
+            )
         }
     }
 
@@ -115,12 +119,17 @@ class EditorViewModel(
                         state.selectedStrokeIndex?.takeIf { it in strokes.indices }
                             ?: strokes.indices.lastOrNull()
                 }
+            val nextRaw = state.activeStrokeRawDots?.takeIf { it.first == nextStrokeIdx }
             state.copy(
                 activeTool = tool,
                 selectedStrokeIndex = nextStrokeIdx,
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
                 liveDragStrokes = null,
+                activeStrokeRawDots = nextRaw,
+                simplifyTolerance = if (nextRaw != null) state.simplifyTolerance else 0.0,
+                lastSimplifyError = if (nextRaw != null) state.lastSimplifyError else 0.0,
+                simplifyPreview = null,
             )
         }
     }
@@ -138,13 +147,98 @@ class EditorViewModel(
                 } else {
                     null
                 }
+            val keepRaw = state.activeStrokeRawDots?.takeIf { it.first == validStroke }
             state.copy(
                 selectedStrokeIndex = validStroke,
                 selectedNodeIndex = validNode,
                 activeNodeDrag = null,
                 liveDragStrokes = null,
+                activeStrokeRawDots = keepRaw,
+                simplifyTolerance = if (keepRaw != null) state.simplifyTolerance else 0.0,
+                lastSimplifyError = if (keepRaw != null) state.lastSimplifyError else 0.0,
+                simplifyPreview = null,
             )
         }
+    }
+
+    fun previewSimplifyTolerance(tolerance: Double) {
+        if (!tolerance.isFinite()) return
+        val safeTolerance = tolerance.coerceIn(0.0, MAX_SIMPLIFY_TOLERANCE)
+        _uiState.update { cur ->
+            val sIdx = cur.selectedStrokeIndex ?: return@update cur
+            val stroke = cur.activeGlyph.strokes.getOrNull(sIdx) ?: return@update cur
+            val baseline =
+                cur.simplifyPreview?.takeIf { it.strokeIndex == sIdx }?.baselineDots
+                    ?: cur.activeStrokeRawDots?.takeIf { it.first == sIdx }?.second
+                    ?: stroke.dots
+            val result =
+                StrokeSimplifier.simplify(
+                    rawDots = baseline,
+                    tolerance = safeTolerance,
+                    runStage1Prefilter = true,
+                )
+            val previewDots = if (result.dots.size >= 2) result.dots else baseline
+            cur.copy(
+                activeNodeDrag = null,
+                liveDragStrokes = null,
+                selectedNodeIndex = null,
+                simplifyPreview =
+                    SimplifyPreviewState(
+                        strokeIndex = sIdx,
+                        baselineDots = baseline,
+                        tolerance = safeTolerance,
+                        previewDots = previewDots,
+                        maxError = result.maxError,
+                    ),
+            )
+        }
+    }
+
+    fun commitSimplifyPreview() {
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val preview = cur.simplifyPreview ?: return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            val sIdx = preview.strokeIndex
+            if (sIdx !in baseStrokes.indices) {
+                return@update cur.copy(simplifyPreview = null)
+            }
+            val origDots = baseStrokes[sIdx].dots
+            // Promote pre-simplify baseline so subsequent scrubs left/right remain non-destructive.
+            val retainedBaseline = cur.activeStrokeRawDots?.takeIf { it.first == sIdx } ?: (sIdx to preview.baselineDots)
+            if (preview.previewDots == origDots) {
+                return@update cur.copy(
+                    activeStrokeRawDots = retainedBaseline,
+                    simplifyTolerance = preview.tolerance,
+                    lastSimplifyError = preview.maxError,
+                    simplifyPreview = null,
+                )
+            }
+            val updatedStrokes =
+                baseStrokes.mapIndexed { idx, s ->
+                    if (idx == sIdx) s.copy(dots = preview.previewDots) else s
+                }
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = updatedStrokes,
+                    selectedStrokeIndex = sIdx,
+                    selectedNodeIndex = null,
+                    activeStrokeRawDots = retainedBaseline,
+                    simplifyTolerance = preview.tolerance,
+                    lastSimplifyError = preview.maxError,
+                )
+            nextCharacter = built
+            nextState
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
+    fun cancelSimplifyPreview() {
+        _uiState.update { cur -> if (cur.simplifyPreview != null) cur.copy(simplifyPreview = null) else cur }
     }
 
     fun beginNodeDrag(
@@ -161,6 +255,7 @@ class EditorViewModel(
                 selectedNodeIndex = dotIndex,
                 activeNodeDrag = strokeIndex to dotIndex,
                 liveDragStrokes = null,
+                simplifyPreview = null,
             )
         }
     }
@@ -328,17 +423,37 @@ class EditorViewModel(
         if (cleanedRaw.size < 2) return
         markUserInteracted()
 
-        val simplified = StrokeSimplifier.simplify(cleanedRaw, tolerance = StrokeSimplifier.DEFAULT_TOLERANCE)
-        val strokeDots = if (simplified.dots.size >= 2) simplified.dots else cleanedRaw
+        // Cap ephemeral raw baseline to <= 50 pts FIRST so initial auto-simplify and slider scrub match 1:1.
+        val rawBaseline =
+            if (cleanedRaw.size > StrokeSimplifier.MAX_STAGE1_POINTS) {
+                StrokeSimplifier.prefilterRdp(
+                    cleanedRaw,
+                    initialEpsilon = 0.25,
+                    maxPoints = StrokeSimplifier.MAX_STAGE1_POINTS,
+                )
+            } else {
+                cleanedRaw
+            }
+        val simplified =
+            StrokeSimplifier.simplify(
+                rawDots = rawBaseline,
+                tolerance = StrokeSimplifier.DEFAULT_TOLERANCE,
+                runStage1Prefilter = true,
+            )
+        val strokeDots = if (simplified.dots.size >= 2) simplified.dots else rawBaseline
         var nextCharacter: Character? = null
         _uiState.update { cur ->
             nextCharacter = null
             val updatedStrokes = cur.activeGlyph.strokes + Stroke(strokeDots)
+            val newStrokeIdx = updatedStrokes.lastIndex
             val (nextState, built) =
                 cur.withCommittedStrokes(
                     updatedStrokes = updatedStrokes,
-                    selectedStrokeIndex = updatedStrokes.lastIndex,
+                    selectedStrokeIndex = newStrokeIdx,
                     selectedNodeIndex = null,
+                    activeStrokeRawDots = newStrokeIdx to rawBaseline,
+                    simplifyTolerance = StrokeSimplifier.DEFAULT_TOLERANCE,
+                    lastSimplifyError = simplified.maxError,
                 )
             nextCharacter = built
             nextState
@@ -546,6 +661,10 @@ class EditorViewModel(
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
                 liveDragStrokes = null,
+                activeStrokeRawDots = null,
+                simplifyTolerance = StrokeSimplifier.DEFAULT_TOLERANCE,
+                lastSimplifyError = 0.0,
+                simplifyPreview = null,
                 viewport = CanvasViewport(),
             )
         }
@@ -555,6 +674,9 @@ class EditorViewModel(
         updatedStrokes: List<Stroke>,
         selectedStrokeIndex: Int?,
         selectedNodeIndex: Int?,
+        activeStrokeRawDots: Pair<Int, List<Pt>>? = null,
+        simplifyTolerance: Double = 0.0,
+        lastSimplifyError: Double = 0.0,
     ): Pair<EditorUiState, Character> {
         val activeIdx = activeGlyphIndex
         val updatedGlyph = activeGlyph.copy(strokes = updatedStrokes)
@@ -570,6 +692,10 @@ class EditorViewModel(
                 selectedNodeIndex = selectedNodeIndex,
                 activeNodeDrag = null,
                 liveDragStrokes = null,
+                activeStrokeRawDots = activeStrokeRawDots,
+                simplifyTolerance = simplifyTolerance,
+                lastSimplifyError = lastSimplifyError,
+                simplifyPreview = null,
             )
         return nextState to built
     }
@@ -588,6 +714,10 @@ class EditorViewModel(
             selectedNodeIndex = validNode,
             activeNodeDrag = null,
             liveDragStrokes = null,
+            activeStrokeRawDots = null,
+            simplifyTolerance = 0.0,
+            lastSimplifyError = 0.0,
+            simplifyPreview = null,
         )
     }
 }

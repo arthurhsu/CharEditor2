@@ -24,6 +24,7 @@ object StudioPalette {
     val SelectionAccent: Color = Color(0xFF1E6FA8)
     val NodeFill: Color = Color(0xFFFFFFFF)
     val NodeSelectedFill: Color = Color(0xFFD94A38)
+    val GhostCurve: Color = Color(0x558C2D2D)
 }
 
 private val CONCENTRIC_RATIOS = floatArrayOf(0.50f, 0.75f, 0.80f, 0.90f, 1.00f)
@@ -75,6 +76,25 @@ fun DrawScope.drawCachedStrokes(
         val liveSingle = if (liveSegments.isEmpty()) inProgressDots.firstOrNull() else null
         drawGeometry(liveSegments, liveSingle, scale, inProgressColor, strokeStyle, reusablePath)
     }
+}
+
+/**
+ * Draws a precomputed faint ghost baseline curve while scrubbing the Simplify tolerance slider.
+ */
+fun DrawScope.drawGhostStroke(
+    ghostGeometry: CachedStrokeGeometry,
+    reusablePath: Path,
+    strokeWidthCanvasUnits: Float = CanvasSpec.DEFAULT_STROKE_WIDTH,
+) {
+    val scale = size.minDimension / CanvasSpec.GRID_SIZE.toFloat()
+    if (scale <= 0f) return
+    val style =
+        ComposeStroke(
+            width = strokeWidthCanvasUnits * scale,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+    drawGeometry(ghostGeometry.segments, ghostGeometry.singlePoint, scale, StudioPalette.GhostCurve, style, reusablePath)
 }
 
 /**

@@ -55,6 +55,7 @@ fun CalligraphyCanvas(
     selectedStrokeIndex: Int?,
     selectedNodeIndex: Int?,
     isNodeDragActive: Boolean,
+    ghostOverlayDots: List<Pt>?,
     guides: GuideConfig,
     viewport: CanvasViewport,
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
@@ -95,6 +96,10 @@ fun CalligraphyCanvas(
     }
 
     val cachedStrokes = remember(strokes) { precomputeStrokeGeometry(strokes) }
+    val cachedGhost =
+        remember(ghostOverlayDots) {
+            ghostOverlayDots?.takeIf { it.isNotEmpty() }?.let { precomputeStrokeGeometry(listOf(Stroke(it))).firstOrNull() }
+        }
     val reusablePath = remember { Path() }
     val borderColor = MaterialTheme.colorScheme.outlineVariant
 
@@ -386,6 +391,9 @@ fun CalligraphyCanvas(
                     },
         ) {
             drawCalligraphyGuides(guides = guides, guideColor = StudioPalette.GuideSealRed)
+            if (cachedGhost != null) {
+                drawGhostStroke(ghostGeometry = cachedGhost, reusablePath = reusablePath)
+            }
             val highlightIdx = if (activeTool == EditorTool.NODES) selectedStrokeIndex else null
             drawCachedStrokes(
                 cachedStrokes = cachedStrokes,

@@ -376,4 +376,116 @@ class EditorViewModelTest {
                     .isEmpty(),
             )
         }
+
+    @Test
+    fun simplifySlider_recoversRawDetailShowsGhostCoalescesUndoAndClearsOnManualEdit() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            advanceUntilIdle()
+
+            // Draw a smooth curved arc with 15 raw samples.
+            val rawCurve =
+                List(15) { i ->
+                    val t = i / 14.0
+                    val x = (50 + t * 400).toInt()
+                    val y = (250 - kotlin.math.sin(t * Math.PI) * 90).toInt()
+                    Pt(x, y)
+                }
+            vm.commitDrawnStroke(rawCurve)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.hasRawDetailRecovery)
+            val initialSimplifiedCount =
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots.size
+            assertTrue(initialSimplifiedCount < rawCurve.size)
+
+            // Scrubbing down to 0px recovers raw detail live and exposes ghost overlay without pushing Undo yet.
+            vm.previewSimplifyTolerance(0.0)
+            assertEquals(
+                rawCurve.size,
+                vm.uiState.value.displayStrokes[0]
+                    .dots.size,
+            )
+            assertEquals(rawCurve, vm.uiState.value.ghostOverlayDots)
+            assertEquals(
+                initialSimplifiedCount,
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots.size,
+            )
+
+            // Scrubbing to 5px then committing produces a single Undo snapshot and keeps raw recovery active.
+            vm.previewSimplifyTolerance(5.0)
+            val previewCount =
+                vm.uiState.value.displayStrokes[0]
+                    .dots.size
+            assertTrue(previewCount <= initialSimplifiedCount)
+            vm.commitSimplifyPreview()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.ghostOverlayDots)
+            assertEquals(
+                previewCount,
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots.size,
+            )
+            assertTrue(vm.uiState.value.hasRawDetailRecovery)
+
+            // Single Undo restores initialSimplifiedCount and clears ephemeral rawDots.
+            vm.undo()
+            advanceUntilIdle()
+            assertEquals(
+                initialSimplifiedCount,
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots.size,
+            )
+            assertFalse(vm.uiState.value.hasRawDetailRecovery)
+
+            // Manual node edit also clears ephemeral rawDots on a newly drawn stroke.
+            vm.commitDrawnStroke(rawCurve)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.hasRawDetailRecovery)
+            vm.insertNodeOnCurve(1, 1, Pt(120, 200))
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.hasRawDetailRecovery)
+
+            // Simplifying a stroke with no rawDots promotes its pre-simplify baseline so dragging left recovers it.
+            val preSimplifyCount =
+                vm.uiState.value.activeGlyph.strokes[1]
+                    .dots.size
+            vm.selectStroke(1, null)
+            assertFalse(vm.uiState.value.hasRawDetailRecovery)
+            vm.previewSimplifyTolerance(Double.NaN)
+            assertNull(vm.uiState.value.simplifyPreview)
+            vm.previewSimplifyTolerance(8.0)
+            vm.commitSimplifyPreview()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.hasRawDetailRecovery)
+            // Dragging left to 0px recovers preSimplifyCount non-destructively instead of over-simplifying.
+            vm.previewSimplifyTolerance(0.0)
+            assertEquals(
+                preSimplifyCount,
+                vm.uiState.value.displayStrokes[1]
+                    .dots.size,
+            )
+            vm.cancelSimplifyPreview()
+            assertNull(vm.uiState.value.simplifyPreview)
+
+            // Zero-change commit does not push a duplicate Undo entry.
+            val histBeforeNoOp = vm.uiState.value.history
+            vm.previewSimplifyTolerance(8.0)
+            vm.commitSimplifyPreview()
+            assertEquals(histBeforeNoOp, vm.uiState.value.history)
+
+            // Deselecting, switching strokes, or switching characters clears ephemeral rawDots.
+            vm.selectStroke(null)
+            assertFalse(vm.uiState.value.hasRawDetailRecovery)
+
+            // Dense > 50-point cursive stroke caps its ephemeral raw baseline to <= MAX_STAGE1_POINTS.
+            val denseStroke = List(80) { i -> Pt(30 + i * 5, 250 + ((i % 7) * 6)) }
+            vm.commitDrawnStroke(denseStroke)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.simplifyBaselinePointCount <= 50)
+            assertTrue(vm.openOrCreateCharacter("6C38"))
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.hasRawDetailRecovery)
+        }
 }
