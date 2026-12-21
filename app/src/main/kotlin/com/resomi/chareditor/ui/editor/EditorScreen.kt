@@ -321,9 +321,16 @@ fun EditorScreen(
     if (showPublishQueueDialog) {
         PublishQueueDialog(
             readyDrafts = uiState.readyDrafts,
+            publishState = uiState.publish,
+            hasGitHubPat = uiState.settings.hasGitHubPat,
             onOpenDraft = onOpenDraft,
             onUnmarkReady = { code -> publishQueueCallbacks.onSetDraftReady(code, false) },
-            onDismiss = { showPublishQueueDialog = false },
+            onCreatePr = publishQueueCallbacks.onCreatePr,
+            onRefreshPrStatus = publishQueueCallbacks.onRefreshPrStatus,
+            onDismiss = {
+                publishQueueCallbacks.onClearPublishStatus()
+                showPublishQueueDialog = false
+            },
         )
     }
 }

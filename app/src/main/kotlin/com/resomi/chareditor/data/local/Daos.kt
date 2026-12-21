@@ -20,6 +20,9 @@ interface DraftDao {
     @Query("SELECT * FROM drafts WHERE code = :code")
     suspend fun getByCode(code: String): DraftEntity?
 
+    @Query("SELECT * FROM drafts WHERE status = :status ORDER BY updatedAt ASC")
+    suspend fun getByStatus(status: CharStatus): List<DraftEntity>
+
     @Upsert
     suspend fun upsert(draft: DraftEntity)
 
@@ -87,6 +90,20 @@ interface WordPriorityDao {
 
 @Dao
 interface PrBatchDao {
+    @Query("SELECT * FROM pr_batches WHERE status IN (:activeStatuses) ORDER BY createdAt DESC, batchId DESC")
+    fun observeActiveBatches(
+        activeStatuses: List<PrBatchStatus> = listOf(PrBatchStatus.CREATING, PrBatchStatus.OPEN),
+    ): Flow<List<PrBatchEntity>>
+
+    @Query("SELECT * FROM pr_batches WHERE status IN (:statuses) ORDER BY createdAt DESC, batchId DESC")
+    suspend fun getBatchesByStatuses(statuses: List<PrBatchStatus>): List<PrBatchEntity>
+
+    @Query("SELECT * FROM pr_batch_items WHERE batchId = :batchId")
+    suspend fun getItemsForBatch(batchId: Long): List<PrBatchItemEntity>
+
+    @Query("SELECT COUNT(*) FROM pr_batches WHERE branchName = :branchName")
+    suspend fun countByBranchName(branchName: String): Int
+
     @Query(
         """
         SELECT b.* FROM pr_batches b
@@ -112,6 +129,13 @@ interface PrBatchDao {
 
     @Insert
     suspend fun insertItems(items: List<PrBatchItemEntity>)
+
+    @Query("UPDATE pr_batches SET branchName = :branchName, commitSha = COALESCE(:commitSha, commitSha) WHERE batchId = :batchId")
+    suspend fun updateBatchBranchAndCommit(
+        batchId: Long,
+        branchName: String,
+        commitSha: String? = null,
+    )
 
     @Query("UPDATE pr_batches SET status = :status, prNumber = COALESCE(:prNumber, prNumber) WHERE batchId = :batchId")
     suspend fun updateBatchStatus(

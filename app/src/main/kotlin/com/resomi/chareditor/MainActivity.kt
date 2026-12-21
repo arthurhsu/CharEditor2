@@ -112,10 +112,18 @@ class MainActivity : ComponentActivity() {
                         PublishQueueCallbacks(
                             onToggleCurrentReady = editorViewModel::toggleCurrentReady,
                             onSetDraftReady = editorViewModel::setDraftReady,
+                            onCreatePr = editorViewModel::publishReadyBatch,
+                            onRefreshPrStatus = { editorViewModel.reconcilePrBatches(silentIfIdle = false) },
+                            onClearPublishStatus = editorViewModel::clearPublishStatus,
                         ),
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        editorViewModel.reconcilePrBatches(silentIfIdle = true)
     }
 
     override fun onStop() {
