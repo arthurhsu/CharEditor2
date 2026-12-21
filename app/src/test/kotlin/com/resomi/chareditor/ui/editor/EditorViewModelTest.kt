@@ -731,4 +731,56 @@ class EditorViewModelTest {
             advanceUntilIdle()
             assertEquals(listOf("行", "日", "優"), vm.uiState.value.activeGlyph.tags)
         }
+
+    @Test
+    fun glyphVariants_addDuplicateSelectDeleteGuardAndUndo() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            advanceUntilIdle()
+
+            // Deleting the last remaining glyph is blocked with a clear message.
+            vm.deleteActiveGlyph()
+            assertEquals(1, vm.uiState.value.character.glyphs.size)
+            assertTrue(
+                vm.uiState.value.message
+                    ?.contains("last remaining") == true,
+            )
+            vm.clearMessage()
+
+            // Draw a stroke on #0, then duplicate -> #1 gets a copy and becomes active.
+            vm.commitDrawnStroke(listOf(Pt(50, 100), Pt(400, 100)))
+            advanceUntilIdle()
+            vm.duplicateActiveGlyph()
+            advanceUntilIdle()
+            assertEquals(2, vm.uiState.value.character.glyphs.size)
+            assertEquals(1, vm.uiState.value.activeGlyphIndex)
+            assertEquals(1, vm.uiState.value.activeGlyph.strokes.size)
+
+            // Add an empty #2 variant -> activeGlyphIndex = 2, 0 strokes.
+            vm.addGlyph()
+            advanceUntilIdle()
+            assertEquals(3, vm.uiState.value.character.glyphs.size)
+            assertEquals(2, vm.uiState.value.activeGlyphIndex)
+            assertTrue(
+                vm.uiState.value.activeGlyph.strokes
+                    .isEmpty(),
+            )
+
+            // Selecting #0 is pure navigation (does not push Undo or clear Redo).
+            val undoCountBefore = vm.uiState.value.history.undoCount
+            vm.selectGlyph(0)
+            assertEquals(0, vm.uiState.value.activeGlyphIndex)
+            assertEquals(undoCountBefore, vm.uiState.value.history.undoCount)
+
+            // Deleting #0 leaves 2 glyphs and shifts activeGlyphIndex to 0; Undo restores all 3 glyphs.
+            vm.deleteActiveGlyph()
+            advanceUntilIdle()
+            assertEquals(2, vm.uiState.value.character.glyphs.size)
+            assertEquals(0, vm.uiState.value.activeGlyphIndex)
+
+            vm.undo()
+            advanceUntilIdle()
+            assertEquals(3, vm.uiState.value.character.glyphs.size)
+            assertEquals(0, vm.uiState.value.activeGlyphIndex)
+        }
 }
