@@ -42,6 +42,7 @@ import kotlin.math.pow
 @Composable
 fun CalligraphyCanvas(
     strokes: List<Stroke>,
+    guides: GuideConfig,
     viewport: CanvasViewport,
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
@@ -214,6 +215,7 @@ fun CalligraphyCanvas(
                         translationY = viewport.panNormY * size.height
                     },
         ) {
+            drawCalligraphyGuides(guides = guides, guideColor = StudioPalette.GuideSealRed)
             drawCachedStrokes(
                 cachedStrokes = cachedStrokes,
                 inkColor = StudioPalette.InkLight,

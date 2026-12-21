@@ -2,6 +2,7 @@ package com.resomi.chareditor.ui.editor
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,10 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -26,7 +30,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +54,7 @@ fun EditorScreen(
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
     onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
+    onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -67,6 +75,7 @@ fun EditorScreen(
                 uiState = uiState,
                 onUndo = onUndo,
                 onRedo = onRedo,
+                onUpdateGuides = onUpdateGuides,
             )
 
             VerticalDivider()
@@ -87,7 +96,10 @@ private fun LeftStudioRail(
     uiState: EditorUiState,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
+    onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
 ) {
+    var guidesMenuExpanded by remember { mutableStateOf(false) }
+
     Column(
         modifier =
             Modifier
@@ -123,6 +135,77 @@ private fun LeftStudioRail(
         ) {
             Text("Redo", maxLines = 1)
         }
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = { guidesMenuExpanded = true },
+                contentPadding = RAIL_BUTTON_PADDING,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Guides", maxLines = 1)
+            }
+            DropdownMenu(
+                expanded = guidesMenuExpanded,
+                onDismissRequest = { guidesMenuExpanded = false },
+            ) {
+                GuideControlsMenuContent(
+                    guides = uiState.guides,
+                    onUpdateGuides = onUpdateGuides,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideControlsMenuContent(
+    guides: GuideConfig,
+    onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
+) {
+    Column(
+        modifier = Modifier.width(220.dp).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("Canvas Guides", style = MaterialTheme.typography.titleSmall)
+        GuideCheckboxRow(
+            label = "米字格 (Mi-Zi-Ge)",
+            checked = guides.showMiZiGe,
+            onCheckedChange = { checked -> onUpdateGuides { it.copy(showMiZiGe = checked) } },
+        )
+        GuideCheckboxRow(
+            label = "九宮格 (Jiu-Gong-Ge)",
+            checked = guides.showJiuGongGe,
+            onCheckedChange = { checked -> onUpdateGuides { it.copy(showJiuGongGe = checked) } },
+        )
+        GuideCheckboxRow(
+            label = "Concentric Boxes",
+            checked = guides.showConcentricBoxes,
+            onCheckedChange = { checked -> onUpdateGuides { it.copy(showConcentricBoxes = checked) } },
+        )
+        Text(
+            text = "Opacity ${(guides.opacity * 100).roundToInt()}%",
+            style = MaterialTheme.typography.labelSmall,
+        )
+        Slider(
+            value = guides.opacity,
+            onValueChange = { value -> onUpdateGuides { it.copy(opacity = value) } },
+            valueRange = 0.05f..0.9f,
+        )
+    }
+}
+
+@Composable
+private fun GuideCheckboxRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Text(text = label, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -166,6 +249,7 @@ private fun CenterCanvasStage(
             val stageSide = minOf(maxWidth, maxHeight)
             CalligraphyCanvas(
                 strokes = uiState.activeGlyph.strokes,
+                guides = uiState.guides,
                 viewport = uiState.viewport,
                 onUpdateViewport = onUpdateViewport,
                 onStrokeCommitted = onStrokeCommitted,

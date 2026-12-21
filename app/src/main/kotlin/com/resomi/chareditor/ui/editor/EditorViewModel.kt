@@ -37,6 +37,13 @@ class EditorViewModel(
         _uiState.update { it.copy(viewport = CanvasViewport()) }
     }
 
+    fun updateGuides(transform: (GuideConfig) -> GuideConfig) {
+        _uiState.update { state ->
+            val updated = transform(state.guides)
+            state.copy(guides = updated.copy(opacity = updated.opacity.coerceIn(0.05f, 1f)))
+        }
+    }
+
     /**
      * Simplifies a finger/mouse stroke synchronously on release and records a unified Undo snapshot.
      */

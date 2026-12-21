@@ -1,8 +1,10 @@
 package com.resomi.chareditor.ui.editor
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -20,6 +22,8 @@ object StudioPalette {
     val InkDark: Color = Color(0xFFF2EFE9)
     val GuideSealRed: Color = Color(0xFF8C2D2D)
 }
+
+private val CONCENTRIC_RATIOS = floatArrayOf(0.50f, 0.75f, 0.80f, 0.90f, 1.00f)
 
 data class CachedStrokeGeometry(
     val segments: List<CubicSegment>,
@@ -97,4 +101,61 @@ private fun DrawScope.drawGeometry(
         )
     }
     drawPath(path = reusablePath, color = color, style = strokeStyle)
+}
+
+/**
+ * Draws configurable calligraphy guides (concentric boxes, Mi-Zi-Ge, Jiu-Gong-Ge) on a square canvas.
+ */
+fun DrawScope.drawCalligraphyGuides(
+    guides: GuideConfig,
+    guideColor: Color,
+) {
+    val side = size.minDimension
+    if (side <= 0f) return
+    val baseColor = guideColor.copy(alpha = guides.opacity.coerceIn(0.05f, 1f))
+    val thinWidth = (side / CanvasSpec.GRID_SIZE.toFloat()).coerceAtLeast(1f)
+    val dashed = PathEffect.dashPathEffect(floatArrayOf(8f * thinWidth, 6f * thinWidth), 0f)
+
+    if (guides.showConcentricBoxes) {
+        for (ratio in CONCENTRIC_RATIOS) {
+            val boxSide = side * ratio
+            val inset = (side - boxSide) / 2f
+            val isOuter = ratio == 1.00f
+            drawRect(
+                color = if (isOuter) baseColor else baseColor.copy(alpha = baseColor.alpha * 0.7f),
+                topLeft = Offset(inset, inset),
+                size = Size(boxSide, boxSide),
+                style =
+                    ComposeStroke(
+                        width = if (isOuter) thinWidth * 1.5f else thinWidth,
+                        pathEffect = if (isOuter) null else dashed,
+                    ),
+            )
+        }
+    } else {
+        drawRect(
+            color = baseColor,
+            topLeft = Offset.Zero,
+            size = Size(side, side),
+            style = ComposeStroke(width = thinWidth * 1.5f),
+        )
+    }
+
+    if (guides.showMiZiGe) {
+        val mid = side / 2f
+        drawLine(baseColor, Offset(mid, 0f), Offset(mid, side), strokeWidth = thinWidth, pathEffect = dashed)
+        drawLine(baseColor, Offset(0f, mid), Offset(side, mid), strokeWidth = thinWidth, pathEffect = dashed)
+        val diagColor = baseColor.copy(alpha = baseColor.alpha * 0.65f)
+        drawLine(diagColor, Offset(0f, 0f), Offset(side, side), strokeWidth = thinWidth, pathEffect = dashed)
+        drawLine(diagColor, Offset(side, 0f), Offset(0f, side), strokeWidth = thinWidth, pathEffect = dashed)
+    }
+
+    if (guides.showJiuGongGe) {
+        val oneThird = side / 3f
+        val twoThirds = side * 2f / 3f
+        drawLine(baseColor, Offset(oneThird, 0f), Offset(oneThird, side), strokeWidth = thinWidth, pathEffect = dashed)
+        drawLine(baseColor, Offset(twoThirds, 0f), Offset(twoThirds, side), strokeWidth = thinWidth, pathEffect = dashed)
+        drawLine(baseColor, Offset(0f, oneThird), Offset(side, oneThird), strokeWidth = thinWidth, pathEffect = dashed)
+        drawLine(baseColor, Offset(0f, twoThirds), Offset(side, twoThirds), strokeWidth = thinWidth, pathEffect = dashed)
+    }
 }
