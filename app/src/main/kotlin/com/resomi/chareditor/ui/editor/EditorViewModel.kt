@@ -241,6 +241,41 @@ class EditorViewModel(
         _uiState.update { cur -> if (cur.simplifyPreview != null) cur.copy(simplifyPreview = null) else cur }
     }
 
+    /**
+     * Removes the single removable interior point causing the smallest cubic-spline error.
+     * No-ops safely when only endpoints or protected sharp corners remain.
+     */
+    fun pruneSafestPoint() {
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val sIdx = cur.selectedStrokeIndex ?: return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            if (sIdx !in baseStrokes.indices) return@update cur
+            val pruned = StrokeSimplifier.pruneSafestPoint(baseStrokes[sIdx].dots) ?: return@update cur
+            if (pruned.dots.deduplicateAdjacent().size < 2) return@update cur
+            val updatedStrokes =
+                baseStrokes.mapIndexed { idx, stroke ->
+                    if (idx == sIdx) stroke.copy(dots = pruned.dots) else stroke
+                }
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = updatedStrokes,
+                    selectedStrokeIndex = sIdx,
+                    selectedNodeIndex = null,
+                    activeStrokeRawDots = null,
+                    simplifyTolerance = 0.0,
+                    lastSimplifyError = pruned.maxError,
+                )
+            nextCharacter = built
+            nextState
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
     fun beginNodeDrag(
         strokeIndex: Int,
         dotIndex: Int,

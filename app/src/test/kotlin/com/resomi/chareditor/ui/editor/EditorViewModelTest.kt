@@ -488,4 +488,51 @@ class EditorViewModelTest {
             advanceUntilIdle()
             assertFalse(vm.uiState.value.hasRawDetailRecovery)
         }
+
+    @Test
+    fun pruneSafestPoint_removesLowestErrorInteriorPointAndStopsAtProtectedCorners() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            advanceUntilIdle()
+
+            // Build a 4-point L-corner with one collinear interior point (200, 100) and one 90-deg corner (300, 100).
+            vm.commitDrawnStroke(listOf(Pt(100, 100), Pt(300, 100), Pt(300, 300)))
+            advanceUntilIdle()
+            vm.insertNodeOnCurve(strokeIndex = 0, insertIndex = 1, point = Pt(200, 100))
+            advanceUntilIdle()
+            assertEquals(
+                4,
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots.size,
+            )
+
+            // First prune removes the collinear point (200, 100), leaving the protected 90-deg corner.
+            vm.pruneSafestPoint()
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(100, 100), Pt(300, 100), Pt(300, 300)),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots,
+            )
+            assertFalse(vm.uiState.value.hasRawDetailRecovery)
+
+            // Second prune is a no-op because the only remaining interior point is a protected 90-deg corner.
+            val histBefore = vm.uiState.value.history
+            vm.pruneSafestPoint()
+            assertEquals(histBefore, vm.uiState.value.history)
+            assertEquals(
+                3,
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots.size,
+            )
+
+            // Undo restores the pruned point cleanly.
+            vm.undo()
+            advanceUntilIdle()
+            assertEquals(
+                4,
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots.size,
+            )
+        }
 }
