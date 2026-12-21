@@ -242,7 +242,21 @@ class GitHubIndexRepository(
             val ref = syncedSha ?: GitHubRawClient.DEFAULT_BRANCH
             when (val fetched = rawClient.fetchCharacterJson(normalized, ref = ref)) {
                 GitHubRawFetchResult.NotFound -> CachedFetchOutcome.NotFound
-                is GitHubRawFetchResult.Error -> CachedFetchOutcome.Error(fetched.message)
+                is GitHubRawFetchResult.Error -> {
+                    val offlineCached =
+                        existing?.jsonBody?.let { cachedJson ->
+                            try {
+                                CharacterJsonCodec.decode(cachedJson).takeIf { it.code == normalized }
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    if (offlineCached != null) {
+                        CachedFetchOutcome.Success(offlineCached)
+                    } else {
+                        CachedFetchOutcome.Error(fetched.message)
+                    }
+                }
                 is GitHubRawFetchResult.Found -> {
                     val decoded =
                         try {

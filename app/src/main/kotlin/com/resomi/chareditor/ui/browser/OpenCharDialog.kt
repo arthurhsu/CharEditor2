@@ -40,7 +40,7 @@ import com.resomi.chareditor.ui.editor.parseCjkCharacterInput
 @Composable
 fun OpenCharDialog(
     drafts: List<DraftEntity>,
-    currentCode: String,
+    currentCode: String?,
     isLoadingRemote: Boolean,
     onOpenOrCreate: (String) -> Boolean,
     onLoadFromGitHub: (String) -> Boolean,
@@ -54,19 +54,24 @@ fun OpenCharDialog(
     val showError = input.isNotBlank() && parsed == null
 
     fun submitInput() {
-        if (parsed != null && onOpenOrCreate(input)) {
+        if (parsed != null && !isLoadingRemote && onOpenOrCreate(input)) {
             onDismiss()
         }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Open or New Character") },
+        title = { Text("Select Character") },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Text(
+                    text = "Opens your local draft or existing GitHub asset, or starts blank to draw.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
@@ -83,11 +88,11 @@ fun OpenCharDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Button(
-                        enabled = parsed != null,
+                        enabled = parsed != null && !isLoadingRemote,
                         onClick = ::submitInput,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Open Local", maxLines = 1)
+                        Text(if (isLoadingRemote) "Loading..." else "Open", maxLines = 1)
                     }
                     OutlinedButton(
                         enabled = parsed != null && !isLoadingRemote,
@@ -98,7 +103,7 @@ fun OpenCharDialog(
                         },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (isLoadingRemote) "Loading..." else "GitHub Raw", maxLines = 1)
+                        Text("GitHub Raw", maxLines = 1)
                     }
                 }
                 if (showError) {
@@ -139,7 +144,7 @@ fun OpenCharDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    val activeSuffix = if (draft.code == currentCode) " (open)" else ""
+                                    val activeSuffix = if (currentCode != null && draft.code == currentCode) " (open)" else ""
                                     Text(
                                         text = "${draft.text}  ${draft.code}$activeSuffix",
                                         style = MaterialTheme.typography.bodyMedium,
