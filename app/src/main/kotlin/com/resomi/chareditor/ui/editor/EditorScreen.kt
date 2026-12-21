@@ -74,6 +74,7 @@ fun EditorScreen(
     onPreviewSimplify: (Double) -> Unit,
     onCommitSimplify: () -> Unit,
     onCancelSimplify: () -> Unit,
+    onPruneSafestPoint: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onTogglePreviewBackground: () -> Unit,
     onToggleRightPanel: (Boolean?) -> Unit,
@@ -150,6 +151,7 @@ fun EditorScreen(
                             onPreviewSimplify = onPreviewSimplify,
                             onCommitSimplify = onCommitSimplify,
                             onCancelSimplify = onCancelSimplify,
+                            onPruneSafestPoint = onPruneSafestPoint,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -170,6 +172,7 @@ fun EditorScreen(
                             onPreviewSimplify = onPreviewSimplify,
                             onCommitSimplify = onCommitSimplify,
                             onCancelSimplify = onCancelSimplify,
+                            onPruneSafestPoint = onPruneSafestPoint,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -495,6 +498,7 @@ private fun RightStudioPanel(
     onPreviewSimplify: (Double) -> Unit,
     onCommitSimplify: () -> Unit,
     onCancelSimplify: () -> Unit,
+    onPruneSafestPoint: () -> Unit,
     onToggleBackground: () -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
@@ -546,13 +550,15 @@ private fun RightStudioPanel(
             if (selectedStroke != null) {
                 SimplifyBar(
                     baselinePointCount = uiState.simplifyBaselinePointCount,
-                    currentPointCount = selectedStroke.dots.size,
+                    currentStrokeDots = selectedStroke.dots,
                     maxErrorPx = uiState.effectiveSimplifyError,
                     tolerance = uiState.effectiveSimplifyTolerance,
                     hasRawDetailRecovery = uiState.hasRawDetailRecovery,
+                    isTransientPreview = uiState.simplifyPreview != null || uiState.liveDragStrokes != null,
                     onToleranceChange = onPreviewSimplify,
                     onToleranceCommit = onCommitSimplify,
                     onCancelPreview = onCancelSimplify,
+                    onPruneSafestPoint = onPruneSafestPoint,
                 )
             } else {
                 Text(
