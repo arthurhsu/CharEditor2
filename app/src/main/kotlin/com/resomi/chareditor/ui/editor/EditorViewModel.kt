@@ -9,6 +9,8 @@ import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
 import com.resomi.chareditor.data.github.PatDiagnosticReport
 import com.resomi.chareditor.data.local.GitHubPatStore
 import com.resomi.chareditor.data.local.PatReadResult
+import com.resomi.chareditor.data.repository.BatchPublishOutcome
+import com.resomi.chareditor.data.repository.BatchPublishRepository
 import com.resomi.chareditor.data.repository.CachedFetchOutcome
 import com.resomi.chareditor.data.repository.CorruptedDraftException
 import com.resomi.chareditor.data.repository.GitHubIndexRepository
@@ -48,6 +50,7 @@ class EditorViewModel(
     private val wordPriorityRepository: WordPriorityRepository? = null,
     private val patStore: GitHubPatStore? = null,
     private val patDiagnosticsClient: GitHubPatDiagnosticsClient? = null,
+    private val batchPublishRepository: BatchPublishRepository? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val dbMutex = Mutex()
@@ -61,6 +64,8 @@ class EditorViewModel(
     private var remoteLoadJob: Job? = null
     private var indexSyncJob: Job? = null
     private var patTestJob: Job? = null
+    private var publishJob: Job? = null
+    private var reconcileJob: Job? = null
     private var patTestVersion: Long = 0L
     private var navigationVersion: Long = 0L
 
@@ -112,6 +117,13 @@ class EditorViewModel(
             viewModelScope.launch {
                 store.hasPatFlow.collect { hasPat ->
                     _uiState.update { it.copy(settings = it.settings.copy(hasGitHubPat = hasPat)) }
+                }
+            }
+        }
+        batchPublishRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.observeActiveBatches().collect { batches ->
+                    _uiState.update { it.copy(publish = it.publish.copy(activeBatches = batches)) }
                 }
             }
         }
@@ -1503,6 +1515,208 @@ class EditorViewModel(
                         patDiagnostic = null,
                         statusMessage = null,
                         isStatusError = false,
+                    ),
+            )
+        }
+    }
+
+    fun publishReadyBatch() {
+        val repo = batchPublishRepository ?: return
+        if (publishJob?.isActive == true || reconcileJob?.isActive == true) return
+        _uiState.update {
+            it.copy(
+                publish =
+                    it.publish.copy(
+                        isPublishing = true,
+                        statusMessage = null,
+                        isStatusError = false,
+                    ),
+            )
+        }
+        publishJob =
+            viewModelScope.launch {
+                try {
+                    val token =
+                        when (val patRes = patStore?.let { patMutex.withLock { withContext(ioDispatcher) { it.readPat() } } }) {
+                            is PatReadResult.Present -> patRes.token
+                            is PatReadResult.ClearedInvalid -> {
+                                _uiState.update {
+                                    it.copy(
+                                        publish =
+                                            it.publish.copy(
+                                                statusMessage = patRes.reason,
+                                                isStatusError = true,
+                                            ),
+                                    )
+                                }
+                                return@launch
+                            }
+                            PatReadResult.Missing, null -> {
+                                _uiState.update {
+                                    it.copy(
+                                        publish =
+                                            it.publish.copy(
+                                                statusMessage = "Configure a GitHub PAT in Settings before creating a PR",
+                                                isStatusError = true,
+                                            ),
+                                    )
+                                }
+                                return@launch
+                            }
+                        }
+                    when (val outcome = repo.publishReadyBatch(token)) {
+                        is BatchPublishOutcome.Created -> {
+                            _uiState.update {
+                                it.copy(
+                                    publish =
+                                        it.publish.copy(
+                                            lastCreatedPrNumber = outcome.prNumber,
+                                            lastCreatedPrUrl = outcome.htmlUrl,
+                                            statusMessage =
+                                                "Created PR #${outcome.prNumber} with ${outcome.charCount} character(s)",
+                                            isStatusError = false,
+                                        ),
+                                )
+                            }
+                        }
+                        is BatchPublishOutcome.RecoveredExistingPr -> {
+                            _uiState.update {
+                                it.copy(
+                                    publish =
+                                        it.publish.copy(
+                                            lastCreatedPrNumber = outcome.prNumber,
+                                            lastCreatedPrUrl = outcome.htmlUrl,
+                                            statusMessage =
+                                                "Attached existing PR #${outcome.prNumber} (${outcome.charCount} char(s))",
+                                            isStatusError = false,
+                                        ),
+                                )
+                            }
+                        }
+                        is BatchPublishOutcome.UncertainPendingRecovery -> {
+                            _uiState.update {
+                                it.copy(
+                                    publish =
+                                        it.publish.copy(
+                                            statusMessage = outcome.message,
+                                            isStatusError = true,
+                                        ),
+                                )
+                            }
+                        }
+                        is BatchPublishOutcome.Error -> {
+                            _uiState.update {
+                                it.copy(
+                                    publish =
+                                        it.publish.copy(
+                                            statusMessage = outcome.message,
+                                            isStatusError = true,
+                                        ),
+                                )
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(
+                            publish =
+                                it.publish.copy(
+                                    statusMessage = "PR publish failed: ${e.message ?: "error"}",
+                                    isStatusError = true,
+                                ),
+                        )
+                    }
+                } finally {
+                    _uiState.update { it.copy(publish = it.publish.copy(isPublishing = false)) }
+                }
+            }
+    }
+
+    fun reconcilePrBatches(silentIfIdle: Boolean = false) {
+        val repo = batchPublishRepository ?: return
+        if (publishJob?.isActive == true || reconcileJob?.isActive == true) return
+        reconcileJob =
+            viewModelScope.launch {
+                if (silentIfIdle && !repo.hasPendingReconciliation()) {
+                    return@launch
+                }
+                _uiState.update { it.copy(publish = it.publish.copy(isReconciling = true)) }
+                try {
+                    var clearedNotice: String? = null
+                    val token =
+                        when (val patRes = patStore?.let { patMutex.withLock { withContext(ioDispatcher) { it.readPat() } } }) {
+                            is PatReadResult.Present -> patRes.token
+                            is PatReadResult.ClearedInvalid -> {
+                                clearedNotice = patRes.reason
+                                null
+                            }
+                            PatReadResult.Missing, null -> null
+                        }
+                    val summary = repo.reconcileBatches(token)
+                    val parts = mutableListOf<String>()
+                    if (summary.recoveredCount > 0) parts.add("${summary.recoveredCount} recovered")
+                    if (summary.mergedCount > 0) parts.add("${summary.mergedCount} merged")
+                    if (summary.closedCount > 0) parts.add("${summary.closedCount} closed")
+                    if (summary.cleanedDrafts > 0) parts.add("${summary.cleanedDrafts} published drafts cleaned")
+                    if (summary.preservedReEditedDrafts > 0) {
+                        parts.add("${summary.preservedReEditedDrafts} re-edited drafts preserved")
+                    }
+                    if (summary.pendingRetries > 0) parts.add("${summary.pendingRetries} cleanup retries pending")
+
+                    val hasMeaningfulChanges = parts.isNotEmpty() || clearedNotice != null
+                    if (hasMeaningfulChanges || !silentIfIdle) {
+                        val baseMsg =
+                            when {
+                                summary.errors.isNotEmpty() && parts.isEmpty() ->
+                                    "PR check error: ${summary.errors.first()}"
+                                parts.isNotEmpty() ->
+                                    "PR status: ${parts.joinToString(", ")}"
+                                else ->
+                                    "All tracked PRs are up to date"
+                            }
+                        val msg = if (clearedNotice != null) "$clearedNotice. $baseMsg" else baseMsg
+                        _uiState.update {
+                            it.copy(
+                                publish =
+                                    it.publish.copy(
+                                        statusMessage = msg,
+                                        isStatusError = clearedNotice != null || (summary.errors.isNotEmpty() && parts.isEmpty()),
+                                    ),
+                                message = if (silentIfIdle && hasMeaningfulChanges) msg else it.message,
+                            )
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!silentIfIdle) {
+                        _uiState.update {
+                            it.copy(
+                                publish =
+                                    it.publish.copy(
+                                        statusMessage = "PR status refresh failed: ${e.message ?: "error"}",
+                                        isStatusError = true,
+                                    ),
+                            )
+                        }
+                    }
+                } finally {
+                    _uiState.update { it.copy(publish = it.publish.copy(isReconciling = false)) }
+                }
+            }
+    }
+
+    fun clearPublishStatus() {
+        _uiState.update {
+            it.copy(
+                publish =
+                    it.publish.copy(
+                        statusMessage = null,
+                        isStatusError = false,
+                        lastCreatedPrUrl = null,
+                        lastCreatedPrNumber = null,
                     ),
             )
         }
