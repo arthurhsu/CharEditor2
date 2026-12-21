@@ -2,6 +2,9 @@ package com.resomi.chareditor.ui.editor
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.resomi.chareditor.data.github.GitHubRawClient
+import com.resomi.chareditor.data.github.GitHubRawFetchResult
+import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
 import com.resomi.chareditor.data.repository.CorruptedDraftException
 import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.domain.codec.CharacterJsonCodec
@@ -32,6 +35,7 @@ import kotlinx.coroutines.withContext
 
 class EditorViewModel(
     private val draftRepository: LocalDraftRepository,
+    private val gitHubRawClient: GitHubRawClient = OkHttpGitHubRawClient(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val dbMutex = Mutex()
@@ -41,16 +45,25 @@ class EditorViewModel(
     @Volatile
     private var hasUserInteracted: Boolean = false
     private val initialLoadJob: Job
+    private var remoteLoadJob: Job? = null
+    private var navigationVersion: Long = 0L
 
     init {
         viewModelScope.launch {
             draftRepository.observeDrafts().collect { drafts ->
                 _uiState.update { state ->
                     val currentDraft = drafts.firstOrNull { it.code == state.character.code }
+                    val viewingUneditedRemote = state.charStatus == CharStatus.PUBLISHED && !state.hasLocalEdits
+                    val nextStatus =
+                        when {
+                            viewingUneditedRemote -> CharStatus.PUBLISHED
+                            currentDraft != null -> currentDraft.status
+                            else -> CharStatus.DRAFT
+                        }
                     state.copy(
                         drafts = drafts,
-                        charStatus = currentDraft?.status ?: CharStatus.DRAFT,
-                        isPersistedDraft = currentDraft != null,
+                        charStatus = nextStatus,
+                        isPersistedDraft = !viewingUneditedRemote && currentDraft != null,
                     )
                 }
             }
@@ -81,6 +94,14 @@ class EditorViewModel(
     private fun markUserInteracted() {
         hasUserInteracted = true
         initialLoadJob.cancel()
+    }
+
+    private fun cancelInFlightRemoteLoad(): Long {
+        remoteLoadJob?.cancel()
+        remoteLoadJob = null
+        navigationVersion++
+        _uiState.update { if (it.isLoadingRemote) it.copy(isLoadingRemote = false) else it }
+        return navigationVersion
     }
 
     fun updateViewport(transform: (CanvasViewport) -> CanvasViewport) {
@@ -129,6 +150,7 @@ class EditorViewModel(
             nextCharacter = built
             cur.copy(
                 history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = activeIdx)),
+                hasLocalEdits = true,
                 activeNodeDrag = null,
                 activeTransform = null,
                 liveDragStrokes = null,
@@ -169,6 +191,7 @@ class EditorViewModel(
             nextCharacter = built
             cur.copy(
                 history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = nextIdx)),
+                hasLocalEdits = true,
                 selectedStrokeIndices = emptySet(),
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
@@ -198,6 +221,7 @@ class EditorViewModel(
             nextCharacter = built
             cur.copy(
                 history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = nextIdx)),
+                hasLocalEdits = true,
                 selectedStrokeIndices = emptySet(),
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
@@ -230,6 +254,7 @@ class EditorViewModel(
             nextCharacter = built
             cur.copy(
                 history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = nextIdx)),
+                hasLocalEdits = true,
                 selectedStrokeIndices = emptySet(),
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
@@ -826,6 +851,7 @@ class EditorViewModel(
             cur
                 .copy(
                     history = nextHistory,
+                    hasLocalEdits = true,
                     selectedStrokeIndices = if (switchedGlyph) emptySet() else cur.selectedStrokeIndices,
                 ).sanitizeSelection()
         }
@@ -845,6 +871,7 @@ class EditorViewModel(
             cur
                 .copy(
                     history = nextHistory,
+                    hasLocalEdits = true,
                     selectedStrokeIndices = if (switchedGlyph) emptySet() else cur.selectedStrokeIndices,
                 ).sanitizeSelection()
         }
@@ -858,10 +885,13 @@ class EditorViewModel(
             return false
         }
         markUserInteracted()
+        cancelInFlightRemoteLoad()
         val targetCode = Character.codeFor(parsedChar)
         viewModelScope.launch {
             dbMutex.withLock {
-                if (_uiState.value.character.code == targetCode) return@withLock
+                val cur = _uiState.value
+                val viewingRemote = cur.charStatus == CharStatus.PUBLISHED && !cur.hasLocalEdits
+                if (cur.character.code == targetCode && !viewingRemote) return@withLock
                 flushCurrentLocked()
                 val loaded =
                     try {
@@ -884,8 +914,91 @@ class EditorViewModel(
         return true
     }
 
+    /**
+     * Fetches a published character directly from `arthurhsu/calligraphy` raw GitHub storage
+     * (zero PAT required) without overwriting or creating a local draft until edited.
+     */
+    fun loadFromGitHub(rawInput: String): Boolean {
+        val parsedChar = parseCjkCharacterInput(rawInput)
+        if (parsedChar == null) {
+            _uiState.update { it.copy(message = "Enter one CJK character or 4-hex code (4000-9FFF)") }
+            return false
+        }
+        markUserInteracted()
+        val version = cancelInFlightRemoteLoad()
+        val targetCode = Character.codeFor(parsedChar)
+        _uiState.update { it.copy(isLoadingRemote = true) }
+
+        remoteLoadJob =
+            viewModelScope.launch {
+                try {
+                    dbMutex.withLock {
+                        flushCurrentLocked()
+                    }
+                    val fetchResult =
+                        withContext(ioDispatcher) {
+                            gitHubRawClient.fetchCharacterJson(targetCode)
+                        }
+                    dbMutex.withLock {
+                        if (navigationVersion != version) return@withLock
+                        when (fetchResult) {
+                            is GitHubRawFetchResult.Found -> {
+                                val decoded =
+                                    try {
+                                        CharacterJsonCodec.decode(fetchResult.json)
+                                    } catch (e: Exception) {
+                                        _uiState.update {
+                                            it.copy(
+                                                message = "Invalid GitHub JSON for $targetCode: ${e.message ?: "parse error"}",
+                                            )
+                                        }
+                                        return@withLock
+                                    }
+                                if (decoded.code != targetCode) {
+                                    _uiState.update {
+                                        it.copy(message = "GitHub file mismatch: expected $targetCode, got ${decoded.code}")
+                                    }
+                                    return@withLock
+                                }
+                                val hasExistingDraft =
+                                    withContext(ioDispatcher) {
+                                        draftRepository.observeDrafts().first().any { it.code == targetCode }
+                                    }
+                                switchToCharacter(
+                                    character = decoded,
+                                    isPersisted = false,
+                                    statusOverride = CharStatus.PUBLISHED,
+                                )
+                                val note =
+                                    if (hasExistingDraft) {
+                                        "Loaded upstream ${decoded.text} ($targetCode); local draft unchanged until edited"
+                                    } else {
+                                        "Loaded ${decoded.text} ($targetCode) from GitHub"
+                                    }
+                                _uiState.update { it.copy(message = note) }
+                            }
+                            GitHubRawFetchResult.NotFound -> {
+                                _uiState.update { it.copy(message = "$parsedChar ($targetCode) not found on GitHub") }
+                            }
+                            is GitHubRawFetchResult.Error -> {
+                                _uiState.update { it.copy(message = "GitHub load failed: ${fetchResult.message}") }
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } finally {
+                    if (navigationVersion == version) {
+                        _uiState.update { it.copy(isLoadingRemote = false) }
+                    }
+                }
+            }
+        return true
+    }
+
     fun openDraft(code: String) {
         markUserInteracted()
+        cancelInFlightRemoteLoad()
         val normalized = code.trim().uppercase()
         viewModelScope.launch {
             dbMutex.withLock {
@@ -919,6 +1032,9 @@ class EditorViewModel(
     fun deleteDraft(code: String) {
         markUserInteracted()
         val normalized = code.trim().uppercase()
+        if (_uiState.value.character.code == normalized) {
+            cancelInFlightRemoteLoad()
+        }
         viewModelScope.launch {
             dbMutex.withLock {
                 val deleted =
@@ -946,6 +1062,7 @@ class EditorViewModel(
 
     fun importJson(rawJson: String) {
         markUserInteracted()
+        cancelInFlightRemoteLoad()
         viewModelScope.launch {
             dbMutex.withLock {
                 flushCurrentLocked()
@@ -971,8 +1088,7 @@ class EditorViewModel(
 
     fun flushNow() {
         val state = _uiState.value
-        val hasStrokes = state.character.glyphs.any { it.strokes.isNotEmpty() }
-        if (!state.isPersistedDraft && !hasStrokes) return
+        if (!state.hasLocalEdits) return
         persistCharacterAsync(state.character)
     }
 
@@ -986,7 +1102,7 @@ class EditorViewModel(
 
     private suspend fun flushCurrentLocked() {
         val state = _uiState.value
-        if (state.isPersistedDraft || state.character.glyphs.any { it.strokes.isNotEmpty() }) {
+        if (state.hasLocalEdits) {
             try {
                 withContext(NonCancellable + ioDispatcher) {
                     draftRepository.saveDraft(state.character)
@@ -1014,13 +1130,16 @@ class EditorViewModel(
     private fun switchToCharacter(
         character: Character,
         isPersisted: Boolean,
+        statusOverride: CharStatus? = null,
     ) {
         _uiState.update { cur ->
             val entity = cur.drafts.firstOrNull { it.code == character.code }
+            val isRemoteView = statusOverride == CharStatus.PUBLISHED
             cur.copy(
                 history = cur.history.reset(EditorSnapshot(character, activeGlyphIndex = 0)),
-                charStatus = entity?.status ?: CharStatus.DRAFT,
-                isPersistedDraft = isPersisted || entity != null,
+                charStatus = statusOverride ?: entity?.status ?: CharStatus.DRAFT,
+                isPersistedDraft = if (isRemoteView) false else (isPersisted || entity != null),
+                hasLocalEdits = false,
                 selectedStrokeIndices = emptySet(),
                 selectedNodeIndex = null,
                 activeNodeDrag = null,
@@ -1070,6 +1189,7 @@ class EditorViewModel(
         val nextState =
             copy(
                 history = history.push(EditorSnapshot(built, activeGlyphIndex = activeIdx)),
+                hasLocalEdits = true,
                 selectedStrokeIndices = selectedStrokeIndices,
                 selectedNodeIndex = selectedNodeIndex,
                 activeNodeDrag = null,

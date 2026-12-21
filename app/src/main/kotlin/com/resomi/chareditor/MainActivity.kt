@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
                     onTogglePreviewBackground = editorViewModel::togglePreviewBackground,
                     onToggleRightPanel = editorViewModel::toggleRightPanel,
                     onOpenOrCreateCharacter = editorViewModel::openOrCreateCharacter,
+                    onLoadFromGitHub = editorViewModel::loadFromGitHub,
                     onOpenDraft = editorViewModel::openDraft,
                     onDeleteDraft = editorViewModel::deleteDraft,
                     onImportJsonClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },

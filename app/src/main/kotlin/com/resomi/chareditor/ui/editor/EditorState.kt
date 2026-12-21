@@ -202,6 +202,8 @@ data class EditorUiState(
     val history: UndoRedoHistory = UndoRedoHistory(EditorSnapshot(Character.createEmpty("二"))),
     val charStatus: CharStatus = CharStatus.DRAFT,
     val isPersistedDraft: Boolean = false,
+    val hasLocalEdits: Boolean = false,
+    val isLoadingRemote: Boolean = false,
     val drafts: List<DraftEntity> = emptyList(),
     val activeTool: EditorTool = EditorTool.DRAW,
     val selectedStrokeIndices: Set<Int> = emptySet(),
