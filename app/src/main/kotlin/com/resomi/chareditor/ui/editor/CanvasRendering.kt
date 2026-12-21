@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.resomi.chareditor.domain.math.BoundingBox
 import com.resomi.chareditor.domain.math.CubicSegment
 import com.resomi.chareditor.domain.math.SplineMath
+import com.resomi.chareditor.domain.math.StrokeAnimationFrame
+import com.resomi.chareditor.domain.math.StrokeOrderMath
 import com.resomi.chareditor.domain.model.CanvasSpec
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
@@ -53,6 +55,7 @@ fun DrawScope.drawCachedStrokes(
     reusablePath: Path,
     strokeWidthCanvasUnits: Float = CanvasSpec.DEFAULT_STROKE_WIDTH,
     selectedStrokeIndices: Set<Int> = emptySet(),
+    hiddenStrokeIndices: Set<Int> = emptySet(),
     selectedStrokeColor: Color = StudioPalette.SelectionAccent,
     inProgressDots: List<Pt>? = null,
     inProgressColor: Color = inkColor.copy(alpha = 0.7f),
@@ -68,6 +71,7 @@ fun DrawScope.drawCachedStrokes(
         )
 
     for (idx in cachedStrokes.indices) {
+        if (idx in hiddenStrokeIndices) continue
         val geom = cachedStrokes[idx]
         val color = if (idx in selectedStrokeIndices) selectedStrokeColor else inkColor
         drawGeometry(geom.segments, geom.singlePoint, scale, color, strokeStyle, reusablePath)
@@ -77,6 +81,87 @@ fun DrawScope.drawCachedStrokes(
         val liveSingle = if (liveSegments.isEmpty()) inProgressDots.firstOrNull() else null
         drawGeometry(liveSegments, liveSingle, scale, inProgressColor, strokeStyle, reusablePath)
     }
+}
+
+/**
+ * Draws a stroke-order animation frame: completed strokes in full and the active stroke partially
+ * swept along its arc-length-weighted cubic Bezier segments.
+ */
+fun DrawScope.drawAnimatedStrokes(
+    cachedStrokes: List<CachedStrokeGeometry>,
+    frame: StrokeAnimationFrame,
+    inkColor: Color,
+    activeStrokeColor: Color,
+    reusablePath: Path,
+    strokeWidthCanvasUnits: Float = CanvasSpec.DEFAULT_STROKE_WIDTH,
+    cachedSegmentWeights: List<DoubleArray>? = null,
+) {
+    val scale = size.minDimension / CanvasSpec.GRID_SIZE.toFloat()
+    if (scale <= 0f || cachedStrokes.isEmpty()) return
+
+    val strokeStyle =
+        ComposeStroke(
+            width = strokeWidthCanvasUnits * scale,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+
+    val completedLimit = frame.completedStrokes.coerceIn(0, cachedStrokes.size)
+    for (idx in 0 until completedLimit) {
+        val geom = cachedStrokes[idx]
+        drawGeometry(geom.segments, geom.singlePoint, scale, inkColor, strokeStyle, reusablePath)
+    }
+
+    val activeIdx = frame.activeStrokeIndex ?: return
+    val geom = cachedStrokes.getOrNull(activeIdx) ?: return
+    val progress = frame.activeStrokeProgress.coerceIn(0f, 1f)
+    if (progress <= 0f) return
+
+    if (geom.segments.isEmpty()) {
+        drawGeometry(geom.segments, geom.singlePoint, scale, activeStrokeColor, strokeStyle, reusablePath)
+        return
+    }
+    val weights =
+        cachedSegmentWeights?.getOrNull(activeIdx)?.takeIf { it.size == geom.segments.size }
+            ?: StrokeOrderMath.segmentLengthWeights(geom.segments)
+    val totalWeight = weights.sum()
+    if (totalWeight <= 0.0) return
+    val targetDist = progress.toDouble() * totalWeight
+
+    reusablePath.reset()
+    val first = geom.segments.first()
+    reusablePath.moveTo((first.x1 * scale).toFloat(), (first.y1 * scale).toFloat())
+    var accum = 0.0
+    for (i in geom.segments.indices) {
+        val seg = geom.segments[i]
+        val w = weights[i]
+        if (accum + w <= targetDist) {
+            reusablePath.cubicTo(
+                (seg.cx1 * scale).toFloat(),
+                (seg.cy1 * scale).toFloat(),
+                (seg.cx2 * scale).toFloat(),
+                (seg.cy2 * scale).toFloat(),
+                (seg.x2 * scale).toFloat(),
+                (seg.y2 * scale).toFloat(),
+            )
+            accum += w
+        } else {
+            val localT = ((targetDist - accum) / w).coerceIn(0.0, 1.0)
+            if (localT > 0.0) {
+                val prefix = StrokeOrderMath.splitCubicPrefix(seg, localT)
+                reusablePath.cubicTo(
+                    (prefix.cx1 * scale).toFloat(),
+                    (prefix.cy1 * scale).toFloat(),
+                    (prefix.cx2 * scale).toFloat(),
+                    (prefix.cy2 * scale).toFloat(),
+                    (prefix.x2 * scale).toFloat(),
+                    (prefix.y2 * scale).toFloat(),
+                )
+            }
+            break
+        }
+    }
+    drawPath(path = reusablePath, color = activeStrokeColor, style = strokeStyle)
 }
 
 /**

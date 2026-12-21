@@ -17,6 +17,7 @@ import com.resomi.chareditor.ui.browser.BrowserCallbacks
 import com.resomi.chareditor.ui.browser.PublishQueueCallbacks
 import com.resomi.chareditor.ui.editor.EditorScreen
 import com.resomi.chareditor.ui.editor.EditorViewModel
+import com.resomi.chareditor.ui.panels.StrokeListCallbacks
 import com.resomi.chareditor.ui.settings.DriveSyncCallbacks
 import com.resomi.chareditor.ui.settings.SettingsCallbacks
 import com.resomi.chareditor.ui.theme.CharEditorTheme
@@ -147,6 +148,13 @@ class MainActivity : ComponentActivity() {
                             onUnlinkDrive = editorViewModel::unlinkDrive,
                             onResolveConflict = editorViewModel::resolveDriveConflict,
                             onDismissConflicts = editorViewModel::dismissDriveConflicts,
+                        ),
+                    strokeListCallbacks =
+                        StrokeListCallbacks(
+                            onSelectStroke = editorViewModel::selectStrokeFromList,
+                            onToggleVisibility = editorViewModel::toggleStrokeVisibility,
+                            onShowAllStrokes = editorViewModel::showAllStrokes,
+                            onMoveStroke = editorViewModel::moveStroke,
                         ),
                 )
             }

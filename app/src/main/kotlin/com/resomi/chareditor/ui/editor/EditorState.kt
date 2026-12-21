@@ -29,6 +29,7 @@ enum class EditorTool {
 
 enum class RightPanelTab {
     INSPECT,
+    STROKES,
     BROWSER,
 }
 
@@ -220,6 +221,7 @@ data class EditorUiState(
     val drive: DriveSyncUiState = DriveSyncUiState(),
     val activeTool: EditorTool = EditorTool.DRAW,
     val selectedStrokeIndices: Set<Int> = emptySet(),
+    val hiddenStrokeIndices: Set<Int> = emptySet(),
     val selectedNodeIndex: Int? = null,
     val activeNodeDrag: Pair<Int, Int>? = null,
     val activeTransform: TransformSession? = null,

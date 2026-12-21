@@ -60,6 +60,7 @@ object HitTestMath {
         y: Double,
         maxDistance: Double,
         targetStrokeIndex: Int? = null,
+        excludedStrokeIndices: Set<Int> = emptySet(),
     ): NodeHit? {
         require(x.isFinite() && y.isFinite()) { "Hit coordinates must be finite" }
         require(maxDistance.isFinite() && maxDistance >= 0.0) { "maxDistance must be finite and >= 0" }
@@ -76,6 +77,7 @@ object HitTestMath {
             }
 
         for (sIdx in indices) {
+            if (sIdx in excludedStrokeIndices) continue
             val dots = strokes[sIdx].dots
             for (dIdx in dots.indices) {
                 val dx = x - dots[dIdx].x
@@ -101,6 +103,7 @@ object HitTestMath {
         maxDistance: Double,
         targetStrokeIndex: Int? = null,
         subdivisions: Int = DEFAULT_CURVE_SUBDIVISIONS,
+        excludedStrokeIndices: Set<Int> = emptySet(),
     ): CurveHit? {
         require(x.isFinite() && y.isFinite()) { "Hit coordinates must be finite" }
         require(maxDistance.isFinite() && maxDistance >= 0.0) { "maxDistance must be finite and >= 0" }
@@ -118,6 +121,7 @@ object HitTestMath {
             }
 
         for (sIdx in indices) {
+            if (sIdx in excludedStrokeIndices) continue
             val segments = SplineMath.computeSegments(strokes[sIdx].dots)
             for (segIdx in segments.indices) {
                 val seg = segments[segIdx]
@@ -167,6 +171,7 @@ object HitTestMath {
         nodeHitRadius: Double,
         curveHitRadius: Double,
         minInsertClearance: Double = DEFAULT_MIN_INSERT_CLEARANCE,
+        excludedStrokeIndices: Set<Int> = emptySet(),
     ): NodeEditHit? {
         require(x.isFinite() && y.isFinite()) { "Hit coordinates must be finite" }
         require(nodeHitRadius.isFinite() && nodeHitRadius >= 0.0) { "nodeHitRadius must be finite and >= 0" }
@@ -175,7 +180,10 @@ object HitTestMath {
             "minInsertClearance must be finite and >= 0"
         }
 
-        if (selectedStrokeIndex != null && selectedStrokeIndex in strokes.indices) {
+        if (selectedStrokeIndex != null &&
+            selectedStrokeIndex in strokes.indices &&
+            selectedStrokeIndex !in excludedStrokeIndices
+        ) {
             hitTestNode(strokes, x, y, nodeHitRadius, targetStrokeIndex = selectedStrokeIndex)?.let { hit ->
                 return NodeEditHit.ExistingNode(hit.strokeIndex, hit.dotIndex, hit.distance)
             }
@@ -204,7 +212,7 @@ object HitTestMath {
         var bestOtherStroke: Int? = null
         var bestOtherDist = Double.POSITIVE_INFINITY
         for (sIdx in strokes.indices) {
-            if (sIdx == selectedStrokeIndex) continue
+            if (sIdx == selectedStrokeIndex || sIdx in excludedStrokeIndices) continue
             val nodeHit = hitTestNode(strokes, x, y, nodeHitRadius, targetStrokeIndex = sIdx)
             if (nodeHit != null && nodeHit.distance < bestOtherDist) {
                 bestOtherDist = nodeHit.distance
