@@ -5,8 +5,12 @@ import androidx.lifecycle.viewModelScope
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubRawFetchResult
 import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
+import com.resomi.chareditor.data.repository.CachedFetchOutcome
 import com.resomi.chareditor.data.repository.CorruptedDraftException
+import com.resomi.chareditor.data.repository.GitHubIndexRepository
+import com.resomi.chareditor.data.repository.IndexSyncOutcome
 import com.resomi.chareditor.data.repository.LocalDraftRepository
+import com.resomi.chareditor.data.repository.WordPriorityRepository
 import com.resomi.chareditor.domain.codec.CharacterJsonCodec
 import com.resomi.chareditor.domain.history.EditorSnapshot
 import com.resomi.chareditor.domain.math.StrokeSimplifier
@@ -36,6 +40,8 @@ import kotlinx.coroutines.withContext
 class EditorViewModel(
     private val draftRepository: LocalDraftRepository,
     private val gitHubRawClient: GitHubRawClient = OkHttpGitHubRawClient(),
+    private val gitHubIndexRepository: GitHubIndexRepository? = null,
+    private val wordPriorityRepository: WordPriorityRepository? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val dbMutex = Mutex()
@@ -46,6 +52,7 @@ class EditorViewModel(
     private var hasUserInteracted: Boolean = false
     private val initialLoadJob: Job
     private var remoteLoadJob: Job? = null
+    private var indexSyncJob: Job? = null
     private var navigationVersion: Long = 0L
 
     init {
@@ -65,6 +72,30 @@ class EditorViewModel(
                         charStatus = nextStatus,
                         isPersistedDraft = !viewingUneditedRemote && currentDraft != null,
                     )
+                }
+            }
+        }
+        wordPriorityRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.observePriorities().collect { priorities ->
+                    _uiState.update { it.copy(browser = it.browser.copy(priorities = priorities)) }
+                }
+            }
+        }
+        gitHubIndexRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.observeSummaries().collect { cached ->
+                    val indexed = cached.count { it.tagsCsv != null }
+                    _uiState.update {
+                        it.copy(
+                            browser =
+                                it.browser.copy(
+                                    cachedChars = cached,
+                                    indexedGitHubCount = indexed,
+                                    totalGitHubCount = cached.size,
+                                ),
+                        )
+                    }
                 }
             }
         }
@@ -935,34 +966,38 @@ class EditorViewModel(
                     dbMutex.withLock {
                         flushCurrentLocked()
                     }
-                    val fetchResult =
-                        withContext(ioDispatcher) {
-                            gitHubRawClient.fetchCharacterJson(targetCode)
+                    val fetchOutcome =
+                        if (gitHubIndexRepository != null) {
+                            gitHubIndexRepository.fetchAndCacheCharacter(targetCode)
+                        } else {
+                            when (val raw = withContext(ioDispatcher) { gitHubRawClient.fetchCharacterJson(targetCode) }) {
+                                is GitHubRawFetchResult.Found ->
+                                    try {
+                                        val decoded = CharacterJsonCodec.decode(raw.json)
+                                        if (decoded.code != targetCode) {
+                                            CachedFetchOutcome.Error(
+                                                "GitHub file mismatch: expected $targetCode, got ${decoded.code}",
+                                            )
+                                        } else {
+                                            CachedFetchOutcome.Success(decoded)
+                                        }
+                                    } catch (e: Exception) {
+                                        CachedFetchOutcome.Error(
+                                            "Invalid GitHub JSON for $targetCode: ${e.message ?: "parse error"}",
+                                        )
+                                    }
+                                GitHubRawFetchResult.NotFound -> CachedFetchOutcome.NotFound
+                                is GitHubRawFetchResult.Error -> CachedFetchOutcome.Error(raw.message)
+                            }
                         }
                     dbMutex.withLock {
                         if (navigationVersion != version) return@withLock
-                        when (fetchResult) {
-                            is GitHubRawFetchResult.Found -> {
-                                val decoded =
-                                    try {
-                                        CharacterJsonCodec.decode(fetchResult.json)
-                                    } catch (e: Exception) {
-                                        _uiState.update {
-                                            it.copy(
-                                                message = "Invalid GitHub JSON for $targetCode: ${e.message ?: "parse error"}",
-                                            )
-                                        }
-                                        return@withLock
-                                    }
-                                if (decoded.code != targetCode) {
-                                    _uiState.update {
-                                        it.copy(message = "GitHub file mismatch: expected $targetCode, got ${decoded.code}")
-                                    }
-                                    return@withLock
-                                }
+                        when (fetchOutcome) {
+                            is CachedFetchOutcome.Success -> {
+                                val decoded = fetchOutcome.character
                                 val hasExistingDraft =
                                     withContext(ioDispatcher) {
-                                        draftRepository.observeDrafts().first().any { it.code == targetCode }
+                                        draftRepository.getDraftEntity(targetCode) != null
                                     }
                                 switchToCharacter(
                                     character = decoded,
@@ -977,16 +1012,28 @@ class EditorViewModel(
                                     }
                                 _uiState.update { it.copy(message = note) }
                             }
-                            GitHubRawFetchResult.NotFound -> {
+                            CachedFetchOutcome.NotFound -> {
                                 _uiState.update { it.copy(message = "$parsedChar ($targetCode) not found on GitHub") }
                             }
-                            is GitHubRawFetchResult.Error -> {
-                                _uiState.update { it.copy(message = "GitHub load failed: ${fetchResult.message}") }
+                            is CachedFetchOutcome.Error -> {
+                                val msg =
+                                    if (fetchOutcome.message.startsWith("Invalid GitHub JSON") ||
+                                        fetchOutcome.message.startsWith("GitHub file mismatch")
+                                    ) {
+                                        fetchOutcome.message
+                                    } else {
+                                        "GitHub load failed: ${fetchOutcome.message}"
+                                    }
+                                _uiState.update { it.copy(message = msg) }
                             }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: Exception) {
+                    if (navigationVersion == version) {
+                        _uiState.update { it.copy(message = "GitHub load failed: ${e.message ?: "error"}") }
+                    }
                 } finally {
                     if (navigationVersion == version) {
                         _uiState.update { it.copy(isLoadingRemote = false) }
@@ -1058,6 +1105,48 @@ class EditorViewModel(
                 }
             }
         }
+    }
+
+    fun importWordList(rawText: String) {
+        val repo = wordPriorityRepository ?: return
+        viewModelScope.launch {
+            try {
+                val count = withContext(ioDispatcher) { repo.importFromText(rawText) }
+                _uiState.update { it.copy(message = "Imported $count priority characters from word.txt") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(message = "word.txt import failed: ${e.message ?: "invalid file"}") }
+            }
+        }
+    }
+
+    fun syncGitHubIndex() {
+        val repo = gitHubIndexRepository ?: return
+        if (indexSyncJob?.isActive == true) return
+        _uiState.update { it.copy(browser = it.browser.copy(isSyncingIndex = true)) }
+        indexSyncJob =
+            viewModelScope.launch {
+                try {
+                    when (val outcome = repo.syncIndex()) {
+                        is IndexSyncOutcome.Synced -> {
+                            _uiState.update { it.copy(message = "Synced ${outcome.totalCount} GitHub characters") }
+                        }
+                        IndexSyncOutcome.NotModified -> {
+                            _uiState.update { it.copy(message = "GitHub index is already up to date") }
+                        }
+                        is IndexSyncOutcome.Error -> {
+                            _uiState.update { it.copy(message = "GitHub sync failed: ${outcome.message}") }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(message = "GitHub sync failed: ${e.message ?: "error"}") }
+                } finally {
+                    _uiState.update { it.copy(browser = it.browser.copy(isSyncingIndex = false)) }
+                }
+            }
     }
 
     fun importJson(rawJson: String) {

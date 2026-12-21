@@ -32,8 +32,17 @@ data class CachedCharSha(
     val gitHubBlobSha: String,
 )
 
+data class CachedCharSummary(
+    val code: String,
+    val text: String,
+    val tagsCsv: String?,
+)
+
 @Dao
 interface CachedCharDao {
+    @Query("SELECT code, text, tagsCsv FROM cached_chars ORDER BY code ASC")
+    fun observeSummaries(): Flow<List<CachedCharSummary>>
+
     @Query("SELECT code, gitHubBlobSha FROM cached_chars")
     suspend fun getAllShas(): List<CachedCharSha>
 

@@ -14,6 +14,7 @@ import com.resomi.chareditor.domain.model.Glyph
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
 import com.resomi.chareditor.domain.model.deduplicateAdjacent
+import com.resomi.chareditor.ui.browser.BrowserUiState
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -21,6 +22,11 @@ enum class EditorTool {
     DRAW,
     SELECT,
     NODES,
+}
+
+enum class RightPanelTab {
+    INSPECT,
+    BROWSER,
 }
 
 data class SimplifyPreviewState(
@@ -205,6 +211,7 @@ data class EditorUiState(
     val hasLocalEdits: Boolean = false,
     val isLoadingRemote: Boolean = false,
     val drafts: List<DraftEntity> = emptyList(),
+    val browser: BrowserUiState = BrowserUiState(),
     val activeTool: EditorTool = EditorTool.DRAW,
     val selectedStrokeIndices: Set<Int> = emptySet(),
     val selectedNodeIndex: Int? = null,

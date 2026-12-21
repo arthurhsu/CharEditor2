@@ -42,6 +42,8 @@ class AppContainer(
                 return EditorViewModel(
                     draftRepository = draftRepository,
                     gitHubRawClient = gitHubRawClient,
+                    gitHubIndexRepository = gitHubIndexRepository,
+                    wordPriorityRepository = wordPriorityRepository,
                 ) as T
             }
         }

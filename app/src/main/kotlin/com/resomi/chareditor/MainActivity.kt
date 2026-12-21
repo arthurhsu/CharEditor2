@@ -11,6 +11,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.resomi.chareditor.ui.browser.BrowserCallbacks
 import com.resomi.chareditor.ui.editor.EditorScreen
 import com.resomi.chareditor.ui.editor.EditorViewModel
 import com.resomi.chareditor.ui.theme.CharEditorTheme
@@ -44,6 +45,13 @@ class MainActivity : ComponentActivity() {
                         contract = ActivityResultContracts.CreateDocument("application/json"),
                     ) { uri ->
                         if (uri != null) exportToUri(uri)
+                    }
+
+                val wordListLauncher =
+                    rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.OpenDocument(),
+                    ) { uri ->
+                        if (uri != null) importWordListFromUri(uri)
                     }
 
                 EditorScreen(
@@ -86,6 +94,11 @@ class MainActivity : ComponentActivity() {
                     onImportJsonClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                     onExportJsonClick = { exportLauncher.launch("${uiState.character.code}.json") },
                     onMessageShown = editorViewModel::clearMessage,
+                    browserCallbacks =
+                        BrowserCallbacks(
+                            onSyncGitHubIndex = editorViewModel::syncGitHubIndex,
+                            onImportWordListClick = { wordListLauncher.launch(arrayOf("text/plain", "*/*")) },
+                        ),
                 )
             }
         }
@@ -112,6 +125,25 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             editorViewModel.importJson(result)
+        }
+    }
+
+    private fun importWordListFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val result =
+                try {
+                    withContext(Dispatchers.IO) { readBoundedUtf8(uri, MAX_WORD_LIST_BYTES) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    editorViewModel.showMessage("word.txt import failed: ${e.message ?: "I/O error"}")
+                    return@launch
+                }
+            if (result == null) {
+                editorViewModel.showMessage("Could not read selected word.txt file")
+                return@launch
+            }
+            editorViewModel.importWordList(result)
         }
     }
 
@@ -164,5 +196,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val MAX_IMPORT_BYTES: Int = 1024 * 1024
+        private const val MAX_WORD_LIST_BYTES: Int = 2 * 1024 * 1024
     }
 }
