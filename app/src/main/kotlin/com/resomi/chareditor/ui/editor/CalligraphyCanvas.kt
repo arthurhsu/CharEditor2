@@ -30,6 +30,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -55,6 +56,7 @@ fun CalligraphyCanvas(
     selectedNodeIndex: Int?,
     selectedStrokesBounds: BoundingBox?,
     isNodeDragActive: Boolean,
+    isSpacePanPressed: Boolean,
     ghostOverlayDots: List<Pt>?,
     guides: GuideConfig,
     viewport: CanvasViewport,
@@ -77,6 +79,7 @@ fun CalligraphyCanvas(
     val latestTool by rememberUpdatedState(activeTool)
     val latestSelectedStroke by rememberUpdatedState(selectedStrokeIndices.singleOrNull())
     val latestSelectedBounds by rememberUpdatedState(selectedStrokesBounds)
+    val latestSpacePanPressed by rememberUpdatedState(isSpacePanPressed)
     val latestViewport by rememberUpdatedState(viewport)
     val latestOnUpdateViewport by rememberUpdatedState(onUpdateViewport)
     val latestOnStrokeCommitted by rememberUpdatedState(onStrokeCommitted)
@@ -158,12 +161,17 @@ fun CalligraphyCanvas(
                         val tapSlopPx = if (isTouch) touchTapSlopPx else mouseTapSlopPx
                         val isPrimaryAllowed =
                             firstDown.type != PointerType.Mouse || currentEvent.buttons.isPrimaryPressed
+                        val isMiddleMousePan =
+                            firstDown.type == PointerType.Mouse && currentEvent.buttons.isTertiaryPressed
                         val shiftHeldAtDown = currentEvent.keyboardModifiers.isShiftPressed
                         val toolAtDown = latestTool
                         val sideAtDown = stageSizePx
 
                         val samples = mutableListOf<TimedTouchSample>()
-                        var isDrawing = toolAtDown == EditorTool.DRAW && isPrimaryAllowed && sideAtDown > 0f
+                        var isDesktopPan =
+                            (isMiddleMousePan || (latestSpacePanPressed && isPrimaryAllowed)) && sideAtDown > 0f
+                        var isDrawing =
+                            !isDesktopPan && toolAtDown == EditorTool.DRAW && isPrimaryAllowed && sideAtDown > 0f
                         var isMultiTouch = false
                         var releaseUptime = firstDown.uptimeMillis
                         var endedByRelease = false
@@ -185,7 +193,9 @@ fun CalligraphyCanvas(
                         var movedBeyondTapSlop = false
 
                         try {
-                            if (isDrawing) {
+                            if (isDesktopPan) {
+                                firstDown.consume()
+                            } else if (isDrawing) {
                                 val startPt =
                                     latestViewport.screenToCanvasPt(
                                         firstDown.position.x,
@@ -277,6 +287,7 @@ fun CalligraphyCanvas(
                                         isTransforming = false
                                         latestOnCancelTransform()
                                     }
+                                    isDesktopPan = false
                                     candidateDragStrokeIdx = -1
                                     candidateDragDotIdx = -1
                                     dragStartNodePt = null
@@ -312,6 +323,26 @@ fun CalligraphyCanvas(
                                     event.changes.forEach { it.consume() }
                                 } else if (isMultiTouch) {
                                     event.changes.forEach { it.consume() }
+                                } else if (isDesktopPan && stageSizePx > 0f) {
+                                    val active = event.changes.firstOrNull { it.id == firstDown.id }
+                                    if (active != null && active.pressed) {
+                                        val dx = active.position.x - active.previousPosition.x
+                                        val dy = active.position.y - active.previousPosition.y
+                                        val side = stageSizePx
+                                        if (dx != 0f || dy != 0f) {
+                                            latestOnUpdateViewport { vp ->
+                                                vp.zoomAndPan(
+                                                    zoomFactor = 1f,
+                                                    panDeltaX = dx,
+                                                    panDeltaY = dy,
+                                                    focalX = side / 2f,
+                                                    focalY = side / 2f,
+                                                    stageSizePx = side,
+                                                )
+                                            }
+                                        }
+                                        active.consume()
+                                    }
                                 } else if (isDrawing && stageSizePx > 0f) {
                                     val active = event.changes.firstOrNull { it.id == firstDown.id }
                                     if (active != null) {
@@ -420,7 +451,7 @@ fun CalligraphyCanvas(
                                 }
                             }
 
-                            if (endedByRelease && !isMultiTouch) {
+                            if (endedByRelease && !isMultiTouch && !isDesktopPan) {
                                 if (isDrawing) {
                                     val stabilized =
                                         stabilizeTouchSamples(
