@@ -3,8 +3,10 @@ package com.resomi.chareditor.ui.editor
 import com.resomi.chareditor.data.local.DraftEntity
 import com.resomi.chareditor.domain.history.EditorSnapshot
 import com.resomi.chareditor.domain.history.UndoRedoHistory
+import com.resomi.chareditor.domain.math.BoundingBox
 import com.resomi.chareditor.domain.math.PointD
 import com.resomi.chareditor.domain.math.StrokeSimplifier
+import com.resomi.chareditor.domain.math.TransformMath
 import com.resomi.chareditor.domain.model.CanvasSpec
 import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.Character
@@ -17,6 +19,7 @@ import kotlin.math.roundToInt
 
 enum class EditorTool {
     DRAW,
+    SELECT,
     NODES,
 }
 
@@ -201,9 +204,10 @@ data class EditorUiState(
     val isPersistedDraft: Boolean = false,
     val drafts: List<DraftEntity> = emptyList(),
     val activeTool: EditorTool = EditorTool.DRAW,
-    val selectedStrokeIndex: Int? = null,
+    val selectedStrokeIndices: Set<Int> = emptySet(),
     val selectedNodeIndex: Int? = null,
     val activeNodeDrag: Pair<Int, Int>? = null,
+    val activeTransform: TransformSession? = null,
     val liveDragStrokes: List<Stroke>? = null,
     val activeStrokeRawDots: Pair<Int, List<Pt>>? = null,
     val simplifyTolerance: Double = StrokeSimplifier.DEFAULT_TOLERANCE,
@@ -227,12 +231,21 @@ data class EditorUiState(
                 if (idx == preview.strokeIndex) stroke.copy(dots = preview.previewDots) else stroke
             }
         }
+    val selectedStrokeIndex: Int? get() = selectedStrokeIndices.singleOrNull()
     val selectedStroke: Stroke? get() = selectedStrokeIndex?.let { displayStrokes.getOrNull(it) }
+    val selectedStrokesBounds: BoundingBox?
+        get() {
+            if (selectedStrokeIndices.isEmpty()) return null
+            val strokes = selectedStrokeIndices.mapNotNull { displayStrokes.getOrNull(it) }
+            return TransformMath.boundingBox(strokes)
+        }
     val selectedNode: Pt?
         get() {
             val stroke = selectedStroke ?: return null
             return selectedNodeIndex?.let { stroke.dots.getOrNull(it) }
         }
+    val isTransientEditActive: Boolean
+        get() = simplifyPreview != null || liveDragStrokes != null || activeTransform != null || activeNodeDrag != null
     val ghostOverlayDots: List<Pt>? get() = simplifyPreview?.baselineDots
     val hasRawDetailRecovery: Boolean
         get() = activeStrokeRawDots != null && activeStrokeRawDots.first == selectedStrokeIndex

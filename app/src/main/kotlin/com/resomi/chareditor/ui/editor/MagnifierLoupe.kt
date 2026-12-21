@@ -126,7 +126,7 @@ fun MagnifierLoupe(
                         cachedStrokes = cachedStrokes,
                         inkColor = StudioPalette.InkLight,
                         reusablePath = reusablePath,
-                        selectedStrokeIndex = selectedStrokeIndex,
+                        selectedStrokeIndices = if (selectedStrokeIndex != null) setOf(selectedStrokeIndex) else emptySet(),
                     )
                     if (selectedStrokeIndex != null) {
                         strokes.getOrNull(selectedStrokeIndex)?.let { selected ->

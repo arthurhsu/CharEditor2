@@ -592,4 +592,107 @@ class EditorViewModelTest {
                     .dots,
             )
         }
+
+    @Test
+    fun selectTransform_multiSelectSnapshotTransformNudgeAndDelete() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            advanceUntilIdle()
+
+            vm.commitDrawnStroke(listOf(Pt(100, 150), Pt(200, 150)))
+            vm.commitDrawnStroke(listOf(Pt(100, 250), Pt(200, 250)))
+            advanceUntilIdle()
+
+            vm.selectTool(EditorTool.SELECT)
+            vm.toggleStrokeSelection(0, additive = false)
+            vm.toggleStrokeSelection(1, additive = true)
+            assertEquals(setOf(0, 1), vm.uiState.value.selectedStrokeIndices)
+
+            // Snapshot transform coalesces multiple previews into 1 Undo entry.
+            vm.beginTransform()
+            vm.previewTransform(TransformHandle.BODY, 150.0, 200.0, 170.0, 210.0)
+            vm.previewTransform(TransformHandle.BODY, 150.0, 200.0, 190.0, 220.0)
+            assertEquals(
+                listOf(Pt(140, 170), Pt(240, 170)),
+                vm.uiState.value.displayStrokes[0]
+                    .dots,
+            )
+            vm.commitTransform()
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(140, 170), Pt(240, 170)),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots,
+            )
+            assertEquals(
+                listOf(Pt(140, 270), Pt(240, 270)),
+                vm.uiState.value.activeGlyph.strokes[1]
+                    .dots,
+            )
+
+            // Multi-stroke nudge moves both selected strokes together.
+            vm.nudgeSelection(dx = 10, dy = -10)
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(150, 160), Pt(250, 160)),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots,
+            )
+            assertEquals(
+                listOf(Pt(150, 260), Pt(250, 260)),
+                vm.uiState.value.activeGlyph.strokes[1]
+                    .dots,
+            )
+
+            // Concurrent Undo mid-transform invalidates the session.
+            vm.beginTransform()
+            vm.previewTransform(TransformHandle.BODY, 200.0, 210.0, 250.0, 210.0)
+            vm.undo()
+            advanceUntilIdle()
+            vm.previewTransform(TransformHandle.BODY, 200.0, 210.0, 280.0, 210.0)
+            vm.commitTransform()
+            assertEquals(
+                listOf(Pt(140, 170), Pt(240, 170)),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots,
+            )
+
+            // Deleting multi-selection removes all selected strokes in one Undo step.
+            vm.deleteSelectedNodeOrStroke()
+            advanceUntilIdle()
+            assertTrue(
+                vm.uiState.value.activeGlyph.strokes
+                    .isEmpty(),
+            )
+            assertTrue(
+                vm.uiState.value.selectedStrokeIndices
+                    .isEmpty(),
+            )
+
+            // Undo restores strokes; verify additive deselect, cancelTransform, zero-delta no-op, and simplify invalidation.
+            vm.undo()
+            advanceUntilIdle()
+            vm.toggleStrokeSelection(0, additive = false)
+            vm.toggleStrokeSelection(1, additive = true)
+            vm.toggleStrokeSelection(0, additive = true)
+            assertEquals(setOf(1), vm.uiState.value.selectedStrokeIndices)
+
+            // Zero-delta transform commit does not push a duplicate Undo snapshot.
+            val histBefore = vm.uiState.value.history
+            vm.beginTransform()
+            vm.previewTransform(TransformHandle.BODY, 150.0, 250.0, 150.0, 250.0)
+            vm.commitTransform()
+            assertEquals(histBefore, vm.uiState.value.history)
+
+            // cancelTransform clears preview cleanly; Simplify scrub invalidates activeTransform.
+            vm.beginTransform()
+            vm.previewTransform(TransformHandle.BODY, 150.0, 250.0, 200.0, 250.0)
+            vm.cancelTransform()
+            assertNull(vm.uiState.value.activeTransform)
+            assertNull(vm.uiState.value.liveDragStrokes)
+
+            vm.beginTransform()
+            vm.previewSimplifyTolerance(3.0)
+            assertNull(vm.uiState.value.activeTransform)
+        }
 }
