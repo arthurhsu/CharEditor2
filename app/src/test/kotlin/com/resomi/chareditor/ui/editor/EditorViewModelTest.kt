@@ -122,5 +122,11 @@ class EditorViewModelTest {
 
             vm.updateGuides { it.copy(opacity = 2.0f) }
             assertEquals(1.0f, vm.uiState.value.guides.opacity, 1e-5f)
+
+            vm.togglePreviewBackground()
+            assertTrue(vm.uiState.value.darkPreviewBackground)
+
+            vm.toggleRightPanel(false)
+            assertFalse(vm.uiState.value.rightPanelExpanded)
         }
 }

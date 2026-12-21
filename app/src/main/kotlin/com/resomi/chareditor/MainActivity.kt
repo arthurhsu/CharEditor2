@@ -30,6 +30,8 @@ class MainActivity : ComponentActivity() {
                     onResetViewport = editorViewModel::resetViewport,
                     onStrokeCommitted = editorViewModel::commitDrawnStroke,
                     onUpdateGuides = editorViewModel::updateGuides,
+                    onTogglePreviewBackground = editorViewModel::togglePreviewBackground,
+                    onToggleRightPanel = editorViewModel::toggleRightPanel,
                     onMessageShown = editorViewModel::clearMessage,
                 )
             }

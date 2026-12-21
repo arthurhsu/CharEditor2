@@ -44,6 +44,16 @@ class EditorViewModel(
         }
     }
 
+    fun togglePreviewBackground() {
+        _uiState.update { it.copy(darkPreviewBackground = !it.darkPreviewBackground) }
+    }
+
+    fun toggleRightPanel(expanded: Boolean? = null) {
+        _uiState.update { state ->
+            state.copy(rightPanelExpanded = expanded ?: !state.rightPanelExpanded)
+        }
+    }
+
     /**
      * Simplifies a finger/mouse stroke synchronously on release and records a unified Undo snapshot.
      */

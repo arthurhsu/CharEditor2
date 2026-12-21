@@ -3,6 +3,7 @@ package com.resomi.chareditor.ui.editor
 import com.resomi.chareditor.domain.history.EditorSnapshot
 import com.resomi.chareditor.domain.history.UndoRedoHistory
 import com.resomi.chareditor.domain.model.CanvasSpec
+import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.Character
 import com.resomi.chareditor.domain.model.Glyph
 import com.resomi.chareditor.domain.model.Pt
@@ -120,11 +121,22 @@ fun stabilizeTouchSamples(
 private const val LIFT_JITTER_WINDOW_MS: Long = 30L
 private const val LIFT_JITTER_MAX_PX: Double = 4.0
 
+fun CharStatus.displayLabel(): String =
+    when (this) {
+        CharStatus.PUBLISHED -> "Published"
+        CharStatus.DRAFT -> "Draft"
+        CharStatus.READY_TO_PUBLISH -> "Ready"
+        CharStatus.PR_OPEN -> "PR Open"
+    }
+
 data class EditorUiState(
     val history: UndoRedoHistory = UndoRedoHistory(EditorSnapshot(Character.createEmpty("二"))),
+    val charStatus: CharStatus = CharStatus.DRAFT,
     val isPersistedDraft: Boolean = false,
     val guides: GuideConfig = GuideConfig(),
     val viewport: CanvasViewport = CanvasViewport(),
+    val darkPreviewBackground: Boolean = false,
+    val rightPanelExpanded: Boolean = true,
     val message: String? = null,
 ) {
     val character: Character get() = history.current.character

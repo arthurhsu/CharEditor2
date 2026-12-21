@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
@@ -25,6 +26,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -33,14 +35,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.model.Pt
+import com.resomi.chareditor.ui.panels.PreviewStrip
 import kotlin.math.roundToInt
 
+private val COMPACT_WIDTH_BREAKPOINT = 600.dp
 private val RAIL_BUTTON_PADDING = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
 
 /**
@@ -55,10 +61,13 @@ fun EditorScreen(
     onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
+    onTogglePreviewBackground: () -> Unit,
+    onToggleRightPanel: (Boolean?) -> Unit,
     onMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    var compactPanelOpen by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uiState.message) {
         val msg = uiState.message ?: return@LaunchedEffect
@@ -70,23 +79,66 @@ fun EditorScreen(
         modifier = modifier.fillMaxSize().safeDrawingPadding(),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { innerPadding ->
-        Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            LeftStudioRail(
-                uiState = uiState,
-                onUndo = onUndo,
-                onRedo = onRedo,
-                onUpdateGuides = onUpdateGuides,
-            )
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+        ) {
+            val isCompactWidth = maxWidth < COMPACT_WIDTH_BREAKPOINT
+            val panelVisible = if (isCompactWidth) compactPanelOpen else uiState.rightPanelExpanded
+            val togglePanel = {
+                if (isCompactWidth) {
+                    compactPanelOpen = !compactPanelOpen
+                } else {
+                    onToggleRightPanel(null)
+                }
+            }
 
-            VerticalDivider()
+            Box(modifier = Modifier.fillMaxSize()) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    LeftStudioRail(
+                        uiState = uiState,
+                        onUndo = onUndo,
+                        onRedo = onRedo,
+                        onUpdateGuides = onUpdateGuides,
+                    )
 
-            CenterCanvasStage(
-                uiState = uiState,
-                onUpdateViewport = onUpdateViewport,
-                onResetViewport = onResetViewport,
-                onStrokeCommitted = onStrokeCommitted,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
+                    VerticalDivider()
+
+                    CenterCanvasStage(
+                        uiState = uiState,
+                        panelVisible = panelVisible,
+                        onUpdateViewport = onUpdateViewport,
+                        onResetViewport = onResetViewport,
+                        onStrokeCommitted = onStrokeCommitted,
+                        onToggleRightPanel = togglePanel,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+
+                    if (!isCompactWidth && uiState.rightPanelExpanded) {
+                        VerticalDivider()
+                        RightStudioPanel(
+                            uiState = uiState,
+                            onToggleBackground = onTogglePreviewBackground,
+                            onCollapse = { onToggleRightPanel(false) },
+                            modifier = Modifier.width(300.dp).fillMaxHeight(),
+                        )
+                    }
+                }
+
+                if (isCompactWidth && compactPanelOpen) {
+                    Surface(
+                        tonalElevation = 6.dp,
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.align(Alignment.CenterEnd).width(300.dp).fillMaxHeight(),
+                    ) {
+                        RightStudioPanel(
+                            uiState = uiState,
+                            onToggleBackground = onTogglePreviewBackground,
+                            onCollapse = { compactPanelOpen = false },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -212,9 +264,11 @@ private fun GuideCheckboxRow(
 @Composable
 private fun CenterCanvasStage(
     uiState: EditorUiState,
+    panelVisible: Boolean,
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
     onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
+    onToggleRightPanel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -234,11 +288,19 @@ private fun CenterCanvasStage(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(
-                onClick = onResetViewport,
-                enabled = uiState.viewport.zoom > 1.01f,
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("${(uiState.viewport.zoom * 100).roundToInt()}%")
+                TextButton(
+                    onClick = onResetViewport,
+                    enabled = uiState.viewport.zoom > 1.01f,
+                ) {
+                    Text("${(uiState.viewport.zoom * 100).roundToInt()}%")
+                }
+                TextButton(onClick = onToggleRightPanel) {
+                    Text(if (panelVisible) "Hide Panel" else "Show Panel")
+                }
             }
         }
 
@@ -254,6 +316,63 @@ private fun CenterCanvasStage(
                 onUpdateViewport = onUpdateViewport,
                 onStrokeCommitted = onStrokeCommitted,
                 modifier = Modifier.size(stageSide),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RightStudioPanel(
+    uiState: EditorUiState,
+    onToggleBackground: () -> Unit,
+    onCollapse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${uiState.character.text} ${uiState.character.code}",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                AssistChip(
+                    onClick = {},
+                    enabled = false,
+                    label = { Text(uiState.charStatus.displayLabel(), maxLines = 1) },
+                )
+                TextButton(onClick = onCollapse) {
+                    Text("×")
+                }
+            }
+
+            HorizontalDivider()
+
+            PreviewStrip(
+                strokes = uiState.activeGlyph.strokes,
+                darkBackground = uiState.darkPreviewBackground,
+                onToggleBackground = onToggleBackground,
+            )
+
+            HorizontalDivider()
+
+            Text(
+                text = "Auto-Simplify: ${StrokeSimplifier.DEFAULT_TOLERANCE}px tolerance",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
