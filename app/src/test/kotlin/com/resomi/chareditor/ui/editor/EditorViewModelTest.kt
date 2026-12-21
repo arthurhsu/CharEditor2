@@ -15,6 +15,7 @@ import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.Character
 import com.resomi.chareditor.domain.model.Glyph
+import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
 import kotlinx.coroutines.Dispatchers
@@ -694,5 +695,40 @@ class EditorViewModelTest {
             vm.beginTransform()
             vm.previewSimplifyTolerance(3.0)
             assertNull(vm.uiState.value.activeTransform)
+        }
+
+    @Test
+    fun toggleGlyphTag_enforcesCategoryRulesPersistsAndSupportsUndo() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            advanceUntilIdle()
+
+            // Default glyph starts with ["楷"]. Tapping KAI again is a no-op.
+            assertEquals(listOf("楷"), vm.uiState.value.activeGlyph.tags)
+            val initialHistory = vm.uiState.value.history
+            vm.toggleGlyphTag(GlyphTag.KAI)
+            assertEquals(initialHistory, vm.uiState.value.history)
+
+            // Switching script style replaces KAI -> XING and persists tagsCsv in Room.
+            vm.toggleGlyphTag(GlyphTag.XING)
+            advanceUntilIdle()
+            assertEquals(listOf("行"), vm.uiState.value.activeGlyph.tags)
+            assertEquals("行", db.draftDao().getByCode("4E8C")?.tagsCsv)
+
+            // Variant & quality tags toggle on/off mutually exclusively within each category.
+            vm.toggleGlyphTag(GlyphTag.YI)
+            vm.toggleGlyphTag(GlyphTag.YOU)
+            advanceUntilIdle()
+            assertEquals(listOf("行", "異", "優"), vm.uiState.value.activeGlyph.tags)
+
+            vm.toggleGlyphTag(GlyphTag.RI)
+            vm.toggleGlyphTag(GlyphTag.YOU)
+            advanceUntilIdle()
+            assertEquals(listOf("行", "日"), vm.uiState.value.activeGlyph.tags)
+
+            // Undo reverts the last tag toggle cleanly.
+            vm.undo()
+            advanceUntilIdle()
+            assertEquals(listOf("行", "日", "優"), vm.uiState.value.activeGlyph.tags)
         }
 }
