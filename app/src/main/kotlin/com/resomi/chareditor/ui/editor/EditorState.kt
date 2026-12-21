@@ -211,6 +211,7 @@ fun CharStatus.displayLabel(): String =
 
 data class EditorUiState(
     val history: UndoRedoHistory = UndoRedoHistory(EditorSnapshot(Character.createEmpty("二"))),
+    val hasSelectedCharacter: Boolean = false,
     val charStatus: CharStatus = CharStatus.DRAFT,
     val isPersistedDraft: Boolean = false,
     val hasLocalEdits: Boolean = false,
@@ -295,10 +296,11 @@ data class EditorUiState(
     val readyCount: Int get() = readyDrafts.size
     val canMarkCurrentReady: Boolean
         get() =
-            charStatus == CharStatus.DRAFT &&
+            hasSelectedCharacter &&
+                charStatus == CharStatus.DRAFT &&
                 (isPersistedDraft || hasLocalEdits) &&
                 character.glyphs.any { it.strokes.isNotEmpty() }
     val canUnmarkCurrentReady: Boolean
-        get() = charStatus == CharStatus.READY_TO_PUBLISH && isPersistedDraft
+        get() = hasSelectedCharacter && charStatus == CharStatus.READY_TO_PUBLISH && isPersistedDraft
     val canToggleReady: Boolean get() = !isTransientEditActive && (canMarkCurrentReady || canUnmarkCurrentReady)
 }

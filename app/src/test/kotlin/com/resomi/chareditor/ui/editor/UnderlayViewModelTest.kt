@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.resomi.chareditor.data.github.GitHubRawClient
+import com.resomi.chareditor.data.github.GitHubRawFetchResult
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.local.FileUnderlayStore
 import com.resomi.chareditor.data.repository.LocalDraftRepository
@@ -76,6 +78,13 @@ class UnderlayViewModelTest {
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
                     EditorViewModel(
                         draftRepository = repo,
+                        gitHubRawClient =
+                            object : GitHubRawClient {
+                                override suspend fun fetchCharacterJson(
+                                    code: String,
+                                    ref: String,
+                                ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+                            },
                         underlayStore = underlayStore,
                         ioDispatcher = testDispatcher,
                     ) as T

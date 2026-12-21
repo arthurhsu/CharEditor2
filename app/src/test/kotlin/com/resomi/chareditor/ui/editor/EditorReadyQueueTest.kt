@@ -57,7 +57,18 @@ class EditorReadyQueueTest {
                 .setTransactionExecutor(directExecutor)
                 .build()
         draftRepo = LocalDraftRepository(db)
-        vm = EditorViewModel(draftRepository = draftRepo, ioDispatcher = testDispatcher)
+        vm =
+            EditorViewModel(
+                draftRepository = draftRepo,
+                gitHubRawClient =
+                    object : GitHubRawClient {
+                        override suspend fun fetchCharacterJson(
+                            code: String,
+                            ref: String,
+                        ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+                    },
+                ioDispatcher = testDispatcher,
+            )
     }
 
     @After
@@ -69,6 +80,7 @@ class EditorReadyQueueTest {
     @Test
     fun toggleCurrentReady_blocksEmptyDraftThenQueuesAndRevertsOnEdit() =
         runTest(testDispatcher) {
+            vm.openOrCreateCharacter("二")
             advanceUntilIdle()
             assertFalse(vm.uiState.value.canMarkCurrentReady)
             vm.toggleCurrentReady()

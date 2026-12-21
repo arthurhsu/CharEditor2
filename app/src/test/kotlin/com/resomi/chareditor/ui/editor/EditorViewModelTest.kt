@@ -95,27 +95,153 @@ class EditorViewModelTest {
     }
 
     @Test
-    fun startup_restoresMostRecentDraftUnlessUserAlreadyInteracted() =
+    fun startup_doesNotAutoLoadCharacterAndSmartOpenResolvesLocalGitHubOrBlank() =
         runTest(testDispatcher) {
-            val saved =
+            val savedDraft =
                 Character(
                     code = "6C38",
                     text = "永",
                     glyphs = listOf(Glyph(strokes = listOf(Stroke(listOf(Pt(100, 100), Pt(400, 400)))))),
                 )
-            repo.saveDraft(saved)
+            repo.saveDraft(savedDraft)
 
-            val vm = createViewModel()
+            val remoteChar =
+                Character(
+                    code = "4E00",
+                    text = "一",
+                    glyphs = listOf(Glyph(strokes = listOf(Stroke(listOf(Pt(60, 256), Pt(450, 256)))))),
+                )
+            val rawClient =
+                object : GitHubRawClient {
+                    override suspend fun fetchCharacterJson(
+                        code: String,
+                        ref: String,
+                    ): GitHubRawFetchResult =
+                        if (code == "4E00") {
+                            GitHubRawFetchResult.Found(
+                                com.resomi.chareditor.domain.codec.CharacterJsonCodec
+                                    .encode(remoteChar),
+                            )
+                        } else {
+                            GitHubRawFetchResult.NotFound
+                        }
+                }
+
+            val vm = createViewModel(gitHubRawClient = rawClient)
             advanceUntilIdle()
+            // Startup must not silently open a default character, while still listing local drafts.
+            assertFalse(vm.uiState.value.hasSelectedCharacter)
+            assertEquals(1, vm.uiState.value.drafts.size)
+
+            // 1. Selecting a character with an existing local draft displays it immediately.
+            assertTrue(vm.openOrCreateCharacter("永"))
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.hasSelectedCharacter)
             assertEquals("6C38", vm.uiState.value.character.code)
             assertEquals(1, vm.uiState.value.activeGlyph.strokes.size)
 
-            viewModelStore.clear()
-            val vm2 = createViewModel()
-            vm2.commitDrawnStroke(listOf(Pt(20, 20), Pt(200, 20)))
+            // 2. Selecting a character with an existing GitHub asset displays it automatically.
+            assertTrue(vm.openOrCreateCharacter("一"))
             advanceUntilIdle()
-            assertEquals("4E8C", vm2.uiState.value.character.code)
-            assertEquals(1, vm2.uiState.value.activeGlyph.strokes.size)
+            assertEquals("4E00", vm.uiState.value.character.code)
+            assertEquals(CharStatus.PUBLISHED, vm.uiState.value.charStatus)
+            assertEquals(1, vm.uiState.value.activeGlyph.strokes.size)
+
+            // 3. Selecting a character with no local or GitHub asset opens blank in Draw mode.
+            vm.selectTool(EditorTool.SELECT)
+            assertTrue(vm.openOrCreateCharacter("三"))
+            advanceUntilIdle()
+            assertEquals("4E09", vm.uiState.value.character.code)
+            assertEquals(0, vm.uiState.value.activeGlyph.strokes.size)
+            assertEquals(EditorTool.DRAW, vm.uiState.value.activeTool)
+        }
+
+    @Test
+    fun startupPlaceholderIsolation_offlineFallback_andNavigationVersionRaceSafety() =
+        runTest(testDispatcher) {
+            val savedTwo =
+                Character(
+                    code = "4E8C",
+                    text = "二",
+                    glyphs = listOf(Glyph(strokes = listOf(Stroke(listOf(Pt(40, 100), Pt(200, 100)))))),
+                )
+            repo.saveDraft(savedTwo)
+            val savedSix =
+                Character(
+                    code = "6C38",
+                    text = "永",
+                    glyphs = listOf(Glyph(strokes = listOf(Stroke(listOf(Pt(100, 80), Pt(100, 400)))))),
+                )
+            repo.saveDraft(savedSix)
+
+            var failRemote = false
+            val gate = kotlinx.coroutines.CompletableDeferred<GitHubRawFetchResult>()
+            val remoteOne =
+                Character(
+                    code = "4E00",
+                    text = "一",
+                    glyphs = listOf(Glyph(strokes = listOf(Stroke(listOf(Pt(60, 256), Pt(450, 256)))))),
+                )
+            val rawClient =
+                object : GitHubRawClient {
+                    override suspend fun fetchCharacterJson(
+                        code: String,
+                        ref: String,
+                    ): GitHubRawFetchResult =
+                        when {
+                            code == "5927" -> gate.await()
+                            failRemote -> GitHubRawFetchResult.Error("Offline")
+                            code == "4E00" ->
+                                GitHubRawFetchResult.Found(
+                                    com.resomi.chareditor.domain.codec.CharacterJsonCodec
+                                        .encode(remoteOne),
+                                )
+                            else -> GitHubRawFetchResult.Error("Network unreachable")
+                        }
+                }
+
+            val vm = createViewModel(gitHubRawClient = rawClient)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.hasSelectedCharacter)
+
+            // Deleting saved draft "4E8C" while unselected must NOT open placeholder "4E8C".
+            vm.deleteDraft("4E8C")
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.hasSelectedCharacter)
+            assertNull(repo.loadDraft("4E8C"))
+
+            // Load remote "一" (4E00), then go offline and re-open "一": must preserve loaded strokes.
+            assertTrue(vm.openOrCreateCharacter("一"))
+            advanceUntilIdle()
+            assertEquals("4E00", vm.uiState.value.character.code)
+            assertEquals(1, vm.uiState.value.activeGlyph.strokes.size)
+            failRemote = true
+            assertTrue(vm.openOrCreateCharacter("一"))
+            advanceUntilIdle()
+            assertEquals("4E00", vm.uiState.value.character.code)
+            assertEquals(1, vm.uiState.value.activeGlyph.strokes.size)
+
+            // Offline error for a new character opens blank in DRAW mode with clear notice.
+            vm.selectTool(EditorTool.SELECT)
+            assertTrue(vm.openOrCreateCharacter("三"))
+            advanceUntilIdle()
+            assertEquals("4E09", vm.uiState.value.character.code)
+            assertEquals(0, vm.uiState.value.activeGlyph.strokes.size)
+            assertEquals(EditorTool.DRAW, vm.uiState.value.activeTool)
+            assertTrue(
+                vm.uiState.value.message
+                    .orEmpty()
+                    .contains("opened blank"),
+            )
+
+            // Rapid navigation: start slow remote load "大" (5927), switch to draft "永" (6C38) -> stale remote discarded.
+            assertTrue(vm.openOrCreateCharacter("大"))
+            vm.openDraft("6C38")
+            advanceUntilIdle()
+            assertEquals("6C38", vm.uiState.value.character.code)
+            gate.complete(GitHubRawFetchResult.NotFound)
+            advanceUntilIdle()
+            assertEquals("6C38", vm.uiState.value.character.code)
         }
 
     @Test

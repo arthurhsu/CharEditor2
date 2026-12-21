@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
@@ -132,12 +133,14 @@ fun EditorScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val rootFocusRequester = remember { FocusRequester() }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    var showOpenDialog by rememberSaveable { mutableStateOf(false) }
+    var showOpenDialog by rememberSaveable { mutableStateOf(!uiState.hasSelectedCharacter) }
     var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
     var showPublishQueueDialog by rememberSaveable { mutableStateOf(false) }
     var showNumericTransformDialog by rememberSaveable { mutableStateOf(false) }
     var compactPanelOpen by rememberSaveable { mutableStateOf(false) }
-    var rightPanelTab by rememberSaveable { mutableStateOf(RightPanelTab.INSPECT) }
+    var rightPanelTab by rememberSaveable {
+        mutableStateOf(if (uiState.hasSelectedCharacter) RightPanelTab.INSPECT else RightPanelTab.BROWSER)
+    }
     var isBrowserSearchFocused by remember { mutableStateOf(false) }
     var isSpacePanPressed by remember { mutableStateOf(false) }
 
@@ -145,13 +148,20 @@ fun EditorScreen(
     val numericTransformOpen = showNumericTransformDialog && uiState.selectedStrokeIndices.isNotEmpty()
     val componentImportOpen = uiState.componentImport.isOpen
     val suppressTextKeys =
-        showOpenDialog ||
+        !uiState.hasSelectedCharacter ||
+            showOpenDialog ||
             showSettingsDialog ||
             showPublishQueueDialog ||
             numericTransformOpen ||
             componentImportOpen ||
             hasConflictDialog ||
             isBrowserSearchFocused
+
+    LaunchedEffect(uiState.hasSelectedCharacter) {
+        if (uiState.hasSelectedCharacter) {
+            showOpenDialog = false
+        }
+    }
 
     LaunchedEffect(uiState.selectedStrokeIndices) {
         if (uiState.selectedStrokeIndices.isEmpty()) {
@@ -244,6 +254,15 @@ fun EditorScreen(
                         panelVisible = panelVisible,
                         highlightSelectionInDrawMode = panelVisible && rightPanelTab == RightPanelTab.STROKES,
                         isSpacePanPressed = isSpacePanPressed,
+                        onOpenCharPicker = { showOpenDialog = true },
+                        onOpenBrowserTab = {
+                            rightPanelTab = RightPanelTab.BROWSER
+                            if (isCompactWidth) {
+                                compactPanelOpen = true
+                            } else if (!uiState.rightPanelExpanded) {
+                                onToggleRightPanel(true)
+                            }
+                        },
                         onUpdateViewport = onUpdateViewport,
                         onResetViewport = onResetViewport,
                         onStrokeCommitted = onStrokeCommitted,
@@ -344,7 +363,7 @@ fun EditorScreen(
     if (showOpenDialog) {
         OpenCharDialog(
             drafts = uiState.drafts,
-            currentCode = uiState.character.code,
+            currentCode = if (uiState.hasSelectedCharacter) uiState.character.code else null,
             isLoadingRemote = uiState.isLoadingRemote,
             onOpenOrCreate = onOpenOrCreateCharacter,
             onLoadFromGitHub = onLoadFromGitHub,
@@ -424,6 +443,7 @@ private fun LeftStudioRail(
 ) {
     var guidesMenuExpanded by remember { mutableStateOf(false) }
     var underlayMenuExpanded by remember { mutableStateOf(false) }
+    val hasChar = uiState.hasSelectedCharacter
 
     Column(
         modifier =
@@ -438,17 +458,20 @@ private fun LeftStudioRail(
     ) {
         RailToolButton(
             label = "Draw",
-            selected = uiState.activeTool == EditorTool.DRAW,
+            selected = hasChar && uiState.activeTool == EditorTool.DRAW,
+            enabled = hasChar,
             onClick = { onSelectTool(EditorTool.DRAW) },
         )
         RailToolButton(
             label = "Select",
-            selected = uiState.activeTool == EditorTool.SELECT,
+            selected = hasChar && uiState.activeTool == EditorTool.SELECT,
+            enabled = hasChar,
             onClick = { onSelectTool(EditorTool.SELECT) },
         )
         RailToolButton(
             label = "Nodes",
-            selected = uiState.activeTool == EditorTool.NODES,
+            selected = hasChar && uiState.activeTool == EditorTool.NODES,
+            enabled = hasChar,
             onClick = { onSelectTool(EditorTool.NODES) },
         )
 
@@ -456,7 +479,7 @@ private fun LeftStudioRail(
 
         OutlinedButton(
             onClick = onUndo,
-            enabled = uiState.canUndo,
+            enabled = hasChar && uiState.canUndo,
             contentPadding = RAIL_BUTTON_PADDING,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -464,7 +487,7 @@ private fun LeftStudioRail(
         }
         OutlinedButton(
             onClick = onRedo,
-            enabled = uiState.canRedo,
+            enabled = hasChar && uiState.canRedo,
             contentPadding = RAIL_BUTTON_PADDING,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -474,6 +497,7 @@ private fun LeftStudioRail(
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = { guidesMenuExpanded = true },
+                enabled = hasChar,
                 contentPadding = RAIL_BUTTON_PADDING,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -493,7 +517,8 @@ private fun LeftStudioRail(
         Box(modifier = Modifier.fillMaxWidth()) {
             RailToolButton(
                 label = "Trace",
-                selected = uiState.underlay.isEffectivelyActive,
+                selected = hasChar && uiState.underlay.isEffectivelyActive,
+                enabled = hasChar,
                 onClick = { underlayMenuExpanded = true },
             )
             DropdownMenu(
@@ -511,14 +536,12 @@ private fun LeftStudioRail(
 
         HorizontalDivider()
 
-        OutlinedButton(
+        RailToolButton(
+            label = "Chars",
+            selected = !hasChar,
             onClick = onOpenChars,
-            contentPadding = RAIL_BUTTON_PADDING,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Chars", maxLines = 1)
-        }
-        val isReady = uiState.charStatus == CharStatus.READY_TO_PUBLISH
+        )
+        val isReady = hasChar && uiState.charStatus == CharStatus.READY_TO_PUBLISH
         if (isReady) {
             Button(
                 onClick = onToggleReady,
@@ -551,7 +574,7 @@ private fun LeftStudioRail(
         }
         OutlinedButton(
             onClick = onSyncNow,
-            enabled = !uiState.drive.isSyncing,
+            enabled = if (uiState.drive.isLinked) !uiState.drive.isSyncing else hasChar,
             contentPadding = RAIL_BUTTON_PADDING,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -579,10 +602,12 @@ private fun RailToolButton(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
+    enabled: Boolean = true,
 ) {
     if (selected) {
         Button(
             onClick = onClick,
+            enabled = enabled,
             contentPadding = RAIL_BUTTON_PADDING,
             modifier = modifier,
         ) {
@@ -591,6 +616,7 @@ private fun RailToolButton(
     } else {
         OutlinedButton(
             onClick = onClick,
+            enabled = enabled,
             contentPadding = RAIL_BUTTON_PADDING,
             modifier = modifier,
         ) {
@@ -791,6 +817,8 @@ private fun CenterCanvasStage(
     panelVisible: Boolean,
     highlightSelectionInDrawMode: Boolean,
     isSpacePanPressed: Boolean,
+    onOpenCharPicker: () -> Unit,
+    onOpenBrowserTab: () -> Unit,
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
     onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
@@ -821,8 +849,14 @@ private fun CenterCanvasStage(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val stageHeader =
+                if (uiState.hasSelectedCharacter) {
+                    "${uiState.character.text}  ${uiState.character.code}"
+                } else {
+                    "No character selected"
+                }
             Text(
-                text = "${uiState.character.text}  ${uiState.character.code}",
+                text = stageHeader,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
@@ -833,7 +867,7 @@ private fun CenterCanvasStage(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (uiState.hiddenStrokeIndices.isNotEmpty()) {
+                if (uiState.hasSelectedCharacter && uiState.hiddenStrokeIndices.isNotEmpty()) {
                     TextButton(
                         onClick = onShowAllStrokes,
                         enabled = !uiState.isTransientEditActive,
@@ -841,16 +875,76 @@ private fun CenterCanvasStage(
                         Text("${uiState.hiddenStrokeIndices.size} hidden")
                     }
                 }
-                TextButton(
-                    onClick = onResetViewport,
-                    enabled = uiState.viewport.zoom > 1.01f,
-                ) {
-                    Text("${(uiState.viewport.zoom * 100).roundToInt()}%")
+                if (uiState.hasSelectedCharacter) {
+                    TextButton(
+                        onClick = onResetViewport,
+                        enabled = uiState.viewport.zoom > 1.01f,
+                    ) {
+                        Text("${(uiState.viewport.zoom * 100).roundToInt()}%")
+                    }
                 }
                 TextButton(onClick = onToggleRightPanel) {
                     Text(if (panelVisible) "Hide Panel" else "Show Panel")
                 }
             }
+        }
+
+        if (!uiState.hasSelectedCharacter) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    color = StudioPalette.PaperLight,
+                    tonalElevation = 1.dp,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.padding(16.dp).widthIn(max = 340.dp).fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = if (uiState.isLoadingRemote) "Loading Character..." else "Select a Character",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text =
+                                "Choose a character from the dialog or Browser panel. " +
+                                    "Existing drafts and GitHub assets load automatically; " +
+                                    "new characters open blank and ready to draw.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onOpenCharPicker,
+                                enabled = !uiState.isLoadingRemote,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Choose Character", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenBrowserTab,
+                                enabled = !uiState.isLoadingRemote,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Browse", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+            return
         }
 
         when (uiState.activeTool) {
@@ -1037,18 +1131,25 @@ private fun RightStudioPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${uiState.character.text} ${uiState.character.code}",
+                    text =
+                        if (uiState.hasSelectedCharacter) {
+                            "${uiState.character.text} ${uiState.character.code}"
+                        } else {
+                            "CharEditor"
+                        },
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                AssistChip(
-                    onClick = {},
-                    enabled = false,
-                    label = { Text(uiState.charStatus.displayLabel(), maxLines = 1) },
-                )
+                if (uiState.hasSelectedCharacter) {
+                    AssistChip(
+                        onClick = {},
+                        enabled = false,
+                        label = { Text(uiState.charStatus.displayLabel(), maxLines = 1) },
+                    )
+                }
                 TextButton(onClick = onCollapse) {
                     Text("×")
                 }
@@ -1082,152 +1183,178 @@ private fun RightStudioPanel(
 
             when (activeTab) {
                 RightPanelTab.INSPECT ->
-                    Column(
-                        modifier =
-                            Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        val isTransientPreview = uiState.isTransientEditActive
-                        GlyphVariantBar(
-                            glyphs = uiState.character.glyphs,
-                            activeGlyphIndex = uiState.activeGlyphIndex,
-                            enabled = !isTransientPreview,
-                            onSelectGlyph = onSelectGlyph,
-                            onAddGlyph = onAddGlyph,
-                            onDuplicateGlyph = onDuplicateGlyph,
-                            onDeleteGlyph = onDeleteGlyph,
-                        )
-
-                        HorizontalDivider()
-
-                        PreviewStrip(
-                            strokes = uiState.displayStrokes,
-                            darkBackground = uiState.darkPreviewBackground,
-                            onToggleBackground = onToggleBackground,
-                        )
-
-                        HorizontalDivider()
-
-                        val selectedStroke = uiState.selectedStroke
-                        val selectedCount = uiState.selectedStrokeIndices.size
-                        if (selectedStroke != null) {
-                            SimplifyBar(
-                                baselinePointCount = uiState.simplifyBaselinePointCount,
-                                currentStrokeDots = selectedStroke.dots,
-                                maxErrorPx = uiState.effectiveSimplifyError,
-                                tolerance = uiState.effectiveSimplifyTolerance,
-                                hasRawDetailRecovery = uiState.hasRawDetailRecovery,
-                                isTransientPreview = isTransientPreview,
-                                onToleranceChange = onPreviewSimplify,
-                                onToleranceCommit = onCommitSimplify,
-                                onCancelPreview = onCancelSimplify,
-                                onPruneSafestPoint = onPruneSafestPoint,
-                            )
-
-                            HorizontalDivider()
-
-                            val nudgeLabel =
-                                if (uiState.selectedNode != null) {
-                                    "Nudge Node #${(uiState.selectedNodeIndex ?: 0) + 1}"
-                                } else {
-                                    "Nudge Stroke #${(uiState.selectedStrokeIndex ?: 0) + 1}"
-                                }
-                            NudgePad(
-                                targetLabel = nudgeLabel,
-                                enabled = !isTransientPreview,
-                                onNudge = onNudgeSelection,
-                            )
-                        } else if (selectedCount > 1) {
-                            NudgePad(
-                                targetLabel = "Nudge $selectedCount Strokes",
-                                enabled = !isTransientPreview,
-                                onNudge = onNudgeSelection,
-                            )
-                        } else {
+                    if (!uiState.hasSelectedCharacter) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Text(
-                                text = "Draw or select a stroke to optimize points",
+                                text = "Select a character to inspect previews, optimize points, or edit tags.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    } else {
+                        Column(
+                            modifier =
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            val isTransientPreview = uiState.isTransientEditActive
+                            GlyphVariantBar(
+                                glyphs = uiState.character.glyphs,
+                                activeGlyphIndex = uiState.activeGlyphIndex,
+                                enabled = !isTransientPreview,
+                                onSelectGlyph = onSelectGlyph,
+                                onAddGlyph = onAddGlyph,
+                                onDuplicateGlyph = onDuplicateGlyph,
+                                onDeleteGlyph = onDeleteGlyph,
+                            )
 
-                        if (uiState.activeGlyph.strokes.isNotEmpty()) {
-                            val hasOptimizableVisible =
-                                uiState.activeGlyph.strokes.indices.any { idx ->
-                                    idx !in uiState.hiddenStrokeIndices &&
-                                        uiState.activeGlyph.strokes[idx]
-                                            .dots.size > 2
+                            HorizontalDivider()
+
+                            PreviewStrip(
+                                strokes = uiState.displayStrokes,
+                                darkBackground = uiState.darkPreviewBackground,
+                                onToggleBackground = onToggleBackground,
+                            )
+
+                            HorizontalDivider()
+
+                            val selectedStroke = uiState.selectedStroke
+                            val selectedCount = uiState.selectedStrokeIndices.size
+                            if (selectedStroke != null) {
+                                SimplifyBar(
+                                    baselinePointCount = uiState.simplifyBaselinePointCount,
+                                    currentStrokeDots = selectedStroke.dots,
+                                    maxErrorPx = uiState.effectiveSimplifyError,
+                                    tolerance = uiState.effectiveSimplifyTolerance,
+                                    hasRawDetailRecovery = uiState.hasRawDetailRecovery,
+                                    isTransientPreview = isTransientPreview,
+                                    onToleranceChange = onPreviewSimplify,
+                                    onToleranceCommit = onCommitSimplify,
+                                    onCancelPreview = onCancelSimplify,
+                                    onPruneSafestPoint = onPruneSafestPoint,
+                                )
+
+                                HorizontalDivider()
+
+                                val nudgeLabel =
+                                    if (uiState.selectedNode != null) {
+                                        "Nudge Node #${(uiState.selectedNodeIndex ?: 0) + 1}"
+                                    } else {
+                                        "Nudge Stroke #${(uiState.selectedStrokeIndex ?: 0) + 1}"
+                                    }
+                                NudgePad(
+                                    targetLabel = nudgeLabel,
+                                    enabled = !isTransientPreview,
+                                    onNudge = onNudgeSelection,
+                                )
+                            } else if (selectedCount > 1) {
+                                NudgePad(
+                                    targetLabel = "Nudge $selectedCount Strokes",
+                                    enabled = !isTransientPreview,
+                                    onNudge = onNudgeSelection,
+                                )
+                            } else {
+                                Text(
+                                    text = "Draw or select a stroke to optimize points",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+
+                            if (uiState.activeGlyph.strokes.isNotEmpty()) {
+                                val hasOptimizableVisible =
+                                    uiState.activeGlyph.strokes.indices.any { idx ->
+                                        idx !in uiState.hiddenStrokeIndices &&
+                                            uiState.activeGlyph.strokes[idx]
+                                                .dots.size > 2
+                                    }
+                                val optimizeLabel =
+                                    if (uiState.hiddenStrokeIndices.isEmpty()) {
+                                        "Optimize All Strokes"
+                                    } else {
+                                        "Optimize Visible Strokes"
+                                    }
+                                OutlinedButton(
+                                    onClick = onOptimizeAllStrokes,
+                                    enabled = !isTransientPreview && hasOptimizableVisible,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(optimizeLabel, maxLines = 1)
                                 }
-                            val optimizeLabel =
-                                if (uiState.hiddenStrokeIndices.isEmpty()) {
-                                    "Optimize All Strokes"
-                                } else {
-                                    "Optimize Visible Strokes"
-                                }
+                            }
+
+                            HorizontalDivider()
+
+                            TagPanel(
+                                tags = uiState.activeGlyph.tags,
+                                enabled = !isTransientPreview,
+                                onToggleTag = onToggleGlyphTag,
+                            )
+
+                            HorizontalDivider()
+
                             OutlinedButton(
-                                onClick = onOptimizeAllStrokes,
-                                enabled = !isTransientPreview && hasOptimizableVisible,
+                                onClick = onImportComponent,
+                                enabled = !isTransientPreview,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(optimizeLabel, maxLines = 1)
+                                Text("Import Component / Radical", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                        }
 
-                        HorizontalDivider()
-
-                        TagPanel(
-                            tags = uiState.activeGlyph.tags,
-                            enabled = !isTransientPreview,
-                            onToggleTag = onToggleGlyphTag,
-                        )
-
-                        HorizontalDivider()
-
-                        OutlinedButton(
-                            onClick = onImportComponent,
-                            enabled = !isTransientPreview,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Import Component / Radical", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = onImportJson,
-                                modifier = Modifier.weight(1f),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("Import JSON", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = onExportJson,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Export JSON", maxLines = 1)
+                                OutlinedButton(
+                                    onClick = onImportJson,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Import JSON", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onExportJson,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Export JSON", maxLines = 1)
+                                }
                             }
                         }
                     }
                 RightPanelTab.STROKES ->
-                    StrokeListPanel(
-                        strokes = uiState.displayStrokes,
-                        selectedStrokeIndices = uiState.selectedStrokeIndices,
-                        hiddenStrokeIndices = uiState.hiddenStrokeIndices,
-                        darkBackground = uiState.darkPreviewBackground,
-                        enabled = !uiState.isTransientEditActive,
-                        callbacks = strokeListCallbacks,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                    )
+                    if (!uiState.hasSelectedCharacter) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Select a character to view or reorder strokes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        StrokeListPanel(
+                            strokes = uiState.displayStrokes,
+                            selectedStrokeIndices = uiState.selectedStrokeIndices,
+                            hiddenStrokeIndices = uiState.hiddenStrokeIndices,
+                            darkBackground = uiState.darkPreviewBackground,
+                            enabled = !uiState.isTransientEditActive,
+                            callbacks = strokeListCallbacks,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    }
                 RightPanelTab.BROWSER ->
                     CharacterBrowserPanel(
                         browserState = uiState.browser,
                         drafts = uiState.drafts,
-                        currentCode = uiState.character.code,
+                        currentCode = if (uiState.hasSelectedCharacter) uiState.character.code else "",
                         isLoadingRemote = uiState.isLoadingRemote,
                         onOpenOrCreateCharacter = onOpenOrCreateCharacter,
                         onLoadFromGitHub = onLoadFromGitHub,
