@@ -1,6 +1,7 @@
 package com.resomi.chareditor.ui.editor
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,6 +42,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.resomi.chareditor.domain.model.GlyphTag
@@ -102,8 +107,19 @@ fun EditorScreen(
     modifier: Modifier = Modifier,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    val rootFocusRequester = remember { FocusRequester() }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     var showOpenDialog by rememberSaveable { mutableStateOf(false) }
     var compactPanelOpen by rememberSaveable { mutableStateOf(false) }
+    var isSpacePanPressed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(windowFocused, showOpenDialog) {
+        if (!windowFocused || showOpenDialog) {
+            isSpacePanPressed = false
+        } else {
+            rootFocusRequester.requestFocus()
+        }
+    }
 
     LaunchedEffect(uiState.message) {
         val msg = uiState.message ?: return@LaunchedEffect
@@ -112,7 +128,33 @@ fun EditorScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize().safeDrawingPadding(),
+        modifier =
+            modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .onPreviewKeyEvent { keyEvent ->
+                    val shortcut =
+                        DesktopKeys.resolve(
+                            event = keyEvent,
+                            suppressTextEditingKeys = showOpenDialog,
+                            hasSelection = uiState.selectedStrokeIndices.isNotEmpty(),
+                        ) ?: return@onPreviewKeyEvent false
+                    when (shortcut) {
+                        DesktopShortcut.Undo -> onUndo()
+                        DesktopShortcut.Redo -> onRedo()
+                        is DesktopShortcut.SelectTool -> onSelectTool(shortcut.tool)
+                        is DesktopShortcut.Nudge -> onNudgeSelection(shortcut.dx, shortcut.dy)
+                        DesktopShortcut.DeleteSelection -> onDeleteSelectedNodeOrStroke()
+                        DesktopShortcut.ResetZoom -> onResetViewport()
+                        is DesktopShortcut.SpacePan -> {
+                            val wasActive = isSpacePanPressed
+                            isSpacePanPressed = shortcut.active
+                            return@onPreviewKeyEvent shortcut.active || wasActive
+                        }
+                    }
+                    true
+                }.focusRequester(rootFocusRequester)
+                .focusable(),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { innerPadding ->
         BoxWithConstraints(
@@ -145,6 +187,7 @@ fun EditorScreen(
                     CenterCanvasStage(
                         uiState = uiState,
                         panelVisible = panelVisible,
+                        isSpacePanPressed = isSpacePanPressed,
                         onUpdateViewport = onUpdateViewport,
                         onResetViewport = onResetViewport,
                         onStrokeCommitted = onStrokeCommitted,
@@ -406,6 +449,7 @@ private fun GuideCheckboxRow(
 private fun CenterCanvasStage(
     uiState: EditorUiState,
     panelVisible: Boolean,
+    isSpacePanPressed: Boolean,
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
     onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
@@ -483,6 +527,7 @@ private fun CenterCanvasStage(
                 selectedNodeIndex = uiState.selectedNodeIndex,
                 selectedStrokesBounds = uiState.selectedStrokesBounds,
                 isNodeDragActive = uiState.activeNodeDrag != null,
+                isSpacePanPressed = isSpacePanPressed,
                 ghostOverlayDots = uiState.ghostOverlayDots,
                 guides = uiState.guides,
                 viewport = uiState.viewport,
