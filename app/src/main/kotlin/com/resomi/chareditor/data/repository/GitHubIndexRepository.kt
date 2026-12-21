@@ -6,6 +6,7 @@ import com.resomi.chareditor.data.github.GitHubRawFetchResult
 import com.resomi.chareditor.data.github.GitHubTreesClient
 import com.resomi.chareditor.data.github.GitHubTreesFetchResult
 import com.resomi.chareditor.data.local.CachedCharEntity
+import com.resomi.chareditor.data.local.CachedCharSummary
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.domain.codec.CharacterJsonCodec
 import com.resomi.chareditor.domain.model.Character
@@ -62,6 +63,8 @@ class GitHubIndexRepository(
     @Volatile
     var latestRefEtag: String? = null
         private set
+
+    fun observeSummaries(): Flow<List<CachedCharSummary>> = cachedCharDao.observeSummaries()
 
     fun observeIndexedCount(): Flow<Int> = cachedCharDao.observeIndexedCount()
 

@@ -50,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
+import com.resomi.chareditor.ui.browser.BrowserCallbacks
+import com.resomi.chareditor.ui.browser.CharacterBrowserPanel
 import com.resomi.chareditor.ui.browser.OpenCharDialog
 import com.resomi.chareditor.ui.panels.GlyphVariantBar
 import com.resomi.chareditor.ui.panels.NudgePad
@@ -106,16 +108,19 @@ fun EditorScreen(
     onExportJsonClick: () -> Unit,
     onMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
+    browserCallbacks: BrowserCallbacks = BrowserCallbacks(),
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val rootFocusRequester = remember { FocusRequester() }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var showOpenDialog by rememberSaveable { mutableStateOf(false) }
     var compactPanelOpen by rememberSaveable { mutableStateOf(false) }
+    var rightPanelTab by rememberSaveable { mutableStateOf(RightPanelTab.INSPECT) }
+    var isBrowserSearchFocused by remember { mutableStateOf(false) }
     var isSpacePanPressed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(windowFocused, showOpenDialog) {
-        if (!windowFocused || showOpenDialog) {
+    LaunchedEffect(windowFocused, showOpenDialog, isBrowserSearchFocused) {
+        if (!windowFocused || showOpenDialog || isBrowserSearchFocused) {
             isSpacePanPressed = false
         } else {
             rootFocusRequester.requestFocus()
@@ -137,7 +142,7 @@ fun EditorScreen(
                     val shortcut =
                         DesktopKeys.resolve(
                             event = keyEvent,
-                            suppressTextEditingKeys = showOpenDialog,
+                            suppressTextEditingKeys = showOpenDialog || isBrowserSearchFocused,
                             hasSelection = uiState.selectedStrokeIndices.isNotEmpty(),
                         ) ?: return@onPreviewKeyEvent false
                     when (shortcut) {
@@ -212,6 +217,8 @@ fun EditorScreen(
                         VerticalDivider()
                         RightStudioPanel(
                             uiState = uiState,
+                            activeTab = rightPanelTab,
+                            onSelectTab = { rightPanelTab = it },
                             onPreviewSimplify = onPreviewSimplify,
                             onCommitSimplify = onCommitSimplify,
                             onCancelSimplify = onCancelSimplify,
@@ -223,6 +230,12 @@ fun EditorScreen(
                             onDuplicateGlyph = onDuplicateGlyph,
                             onDeleteGlyph = onDeleteGlyph,
                             onToggleBackground = onTogglePreviewBackground,
+                            onOpenOrCreateCharacter = onOpenOrCreateCharacter,
+                            onLoadFromGitHub = onLoadFromGitHub,
+                            onOpenDraft = onOpenDraft,
+                            onDeleteDraft = onDeleteDraft,
+                            browserCallbacks = browserCallbacks,
+                            onBrowserSearchFocusChanged = { isBrowserSearchFocused = it },
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
                             onCollapse = { onToggleRightPanel(false) },
@@ -239,6 +252,8 @@ fun EditorScreen(
                     ) {
                         RightStudioPanel(
                             uiState = uiState,
+                            activeTab = rightPanelTab,
+                            onSelectTab = { rightPanelTab = it },
                             onPreviewSimplify = onPreviewSimplify,
                             onCommitSimplify = onCommitSimplify,
                             onCancelSimplify = onCancelSimplify,
@@ -250,6 +265,12 @@ fun EditorScreen(
                             onDuplicateGlyph = onDuplicateGlyph,
                             onDeleteGlyph = onDeleteGlyph,
                             onToggleBackground = onTogglePreviewBackground,
+                            onOpenOrCreateCharacter = onOpenOrCreateCharacter,
+                            onLoadFromGitHub = onLoadFromGitHub,
+                            onOpenDraft = onOpenDraft,
+                            onDeleteDraft = onDeleteDraft,
+                            browserCallbacks = browserCallbacks,
+                            onBrowserSearchFocusChanged = { isBrowserSearchFocused = it },
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
                             onCollapse = { compactPanelOpen = false },
@@ -376,12 +397,13 @@ private fun RailToolButton(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
     if (selected) {
         Button(
             onClick = onClick,
             contentPadding = RAIL_BUTTON_PADDING,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier,
         ) {
             Text(label, maxLines = 1)
         }
@@ -389,7 +411,7 @@ private fun RailToolButton(
         OutlinedButton(
             onClick = onClick,
             contentPadding = RAIL_BUTTON_PADDING,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier,
         ) {
             Text(label, maxLines = 1)
         }
@@ -633,6 +655,8 @@ private fun NodeEditContextBar(
 @Composable
 private fun RightStudioPanel(
     uiState: EditorUiState,
+    activeTab: RightPanelTab,
+    onSelectTab: (RightPanelTab) -> Unit,
     onPreviewSimplify: (Double) -> Unit,
     onCommitSimplify: () -> Unit,
     onCancelSimplify: () -> Unit,
@@ -644,6 +668,12 @@ private fun RightStudioPanel(
     onDuplicateGlyph: () -> Unit,
     onDeleteGlyph: () -> Unit,
     onToggleBackground: () -> Unit,
+    onOpenOrCreateCharacter: (String) -> Boolean,
+    onLoadFromGitHub: (String) -> Boolean,
+    onOpenDraft: (String) -> Unit,
+    onDeleteDraft: (String) -> Unit,
+    browserCallbacks: BrowserCallbacks,
+    onBrowserSearchFocusChanged: (Boolean) -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
     onCollapse: () -> Unit,
@@ -653,12 +683,9 @@ private fun RightStudioPanel(
         modifier = modifier,
         color = MaterialTheme.colorScheme.surface,
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -680,98 +707,144 @@ private fun RightStudioPanel(
                 }
             }
 
-            HorizontalDivider()
-
-            val isTransientPreview = uiState.isTransientEditActive
-            GlyphVariantBar(
-                glyphs = uiState.character.glyphs,
-                activeGlyphIndex = uiState.activeGlyphIndex,
-                enabled = !isTransientPreview,
-                onSelectGlyph = onSelectGlyph,
-                onAddGlyph = onAddGlyph,
-                onDuplicateGlyph = onDuplicateGlyph,
-                onDeleteGlyph = onDeleteGlyph,
-            )
-
-            HorizontalDivider()
-
-            PreviewStrip(
-                strokes = uiState.displayStrokes,
-                darkBackground = uiState.darkPreviewBackground,
-                onToggleBackground = onToggleBackground,
-            )
-
-            HorizontalDivider()
-
-            val selectedStroke = uiState.selectedStroke
-            val selectedCount = uiState.selectedStrokeIndices.size
-            if (selectedStroke != null) {
-                SimplifyBar(
-                    baselinePointCount = uiState.simplifyBaselinePointCount,
-                    currentStrokeDots = selectedStroke.dots,
-                    maxErrorPx = uiState.effectiveSimplifyError,
-                    tolerance = uiState.effectiveSimplifyTolerance,
-                    hasRawDetailRecovery = uiState.hasRawDetailRecovery,
-                    isTransientPreview = isTransientPreview,
-                    onToleranceChange = onPreviewSimplify,
-                    onToleranceCommit = onCommitSimplify,
-                    onCancelPreview = onCancelSimplify,
-                    onPruneSafestPoint = onPruneSafestPoint,
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                RailToolButton(
+                    label = "Inspect",
+                    selected = activeTab == RightPanelTab.INSPECT,
+                    onClick = { onSelectTab(RightPanelTab.INSPECT) },
+                    modifier = Modifier.weight(1f),
                 )
-
-                HorizontalDivider()
-
-                val nudgeLabel =
-                    if (uiState.selectedNode != null) {
-                        "Nudge Node #${(uiState.selectedNodeIndex ?: 0) + 1}"
-                    } else {
-                        "Nudge Stroke #${(uiState.selectedStrokeIndex ?: 0) + 1}"
-                    }
-                NudgePad(
-                    targetLabel = nudgeLabel,
-                    enabled = !isTransientPreview,
-                    onNudge = onNudgeSelection,
-                )
-            } else if (selectedCount > 1) {
-                NudgePad(
-                    targetLabel = "Nudge $selectedCount Strokes",
-                    enabled = !isTransientPreview,
-                    onNudge = onNudgeSelection,
-                )
-            } else {
-                Text(
-                    text = "Draw or select a stroke to optimize points",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                RailToolButton(
+                    label = "Browser",
+                    selected = activeTab == RightPanelTab.BROWSER,
+                    onClick = { onSelectTab(RightPanelTab.BROWSER) },
+                    modifier = Modifier.weight(1f),
                 )
             }
 
             HorizontalDivider()
 
-            TagPanel(
-                tags = uiState.activeGlyph.tags,
-                enabled = !isTransientPreview,
-                onToggleTag = onToggleGlyphTag,
-            )
+            when (activeTab) {
+                RightPanelTab.INSPECT ->
+                    Column(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        val isTransientPreview = uiState.isTransientEditActive
+                        GlyphVariantBar(
+                            glyphs = uiState.character.glyphs,
+                            activeGlyphIndex = uiState.activeGlyphIndex,
+                            enabled = !isTransientPreview,
+                            onSelectGlyph = onSelectGlyph,
+                            onAddGlyph = onAddGlyph,
+                            onDuplicateGlyph = onDuplicateGlyph,
+                            onDeleteGlyph = onDeleteGlyph,
+                        )
 
-            HorizontalDivider()
+                        HorizontalDivider()
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onImportJson,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Import JSON", maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = onExportJson,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Export JSON", maxLines = 1)
-                }
+                        PreviewStrip(
+                            strokes = uiState.displayStrokes,
+                            darkBackground = uiState.darkPreviewBackground,
+                            onToggleBackground = onToggleBackground,
+                        )
+
+                        HorizontalDivider()
+
+                        val selectedStroke = uiState.selectedStroke
+                        val selectedCount = uiState.selectedStrokeIndices.size
+                        if (selectedStroke != null) {
+                            SimplifyBar(
+                                baselinePointCount = uiState.simplifyBaselinePointCount,
+                                currentStrokeDots = selectedStroke.dots,
+                                maxErrorPx = uiState.effectiveSimplifyError,
+                                tolerance = uiState.effectiveSimplifyTolerance,
+                                hasRawDetailRecovery = uiState.hasRawDetailRecovery,
+                                isTransientPreview = isTransientPreview,
+                                onToleranceChange = onPreviewSimplify,
+                                onToleranceCommit = onCommitSimplify,
+                                onCancelPreview = onCancelSimplify,
+                                onPruneSafestPoint = onPruneSafestPoint,
+                            )
+
+                            HorizontalDivider()
+
+                            val nudgeLabel =
+                                if (uiState.selectedNode != null) {
+                                    "Nudge Node #${(uiState.selectedNodeIndex ?: 0) + 1}"
+                                } else {
+                                    "Nudge Stroke #${(uiState.selectedStrokeIndex ?: 0) + 1}"
+                                }
+                            NudgePad(
+                                targetLabel = nudgeLabel,
+                                enabled = !isTransientPreview,
+                                onNudge = onNudgeSelection,
+                            )
+                        } else if (selectedCount > 1) {
+                            NudgePad(
+                                targetLabel = "Nudge $selectedCount Strokes",
+                                enabled = !isTransientPreview,
+                                onNudge = onNudgeSelection,
+                            )
+                        } else {
+                            Text(
+                                text = "Draw or select a stroke to optimize points",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        HorizontalDivider()
+
+                        TagPanel(
+                            tags = uiState.activeGlyph.tags,
+                            enabled = !isTransientPreview,
+                            onToggleTag = onToggleGlyphTag,
+                        )
+
+                        HorizontalDivider()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onImportJson,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Import JSON", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onExportJson,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Export JSON", maxLines = 1)
+                            }
+                        }
+                    }
+                RightPanelTab.BROWSER ->
+                    CharacterBrowserPanel(
+                        browserState = uiState.browser,
+                        drafts = uiState.drafts,
+                        currentCode = uiState.character.code,
+                        isLoadingRemote = uiState.isLoadingRemote,
+                        onOpenOrCreateCharacter = onOpenOrCreateCharacter,
+                        onLoadFromGitHub = onLoadFromGitHub,
+                        onOpenDraft = onOpenDraft,
+                        onDeleteDraft = onDeleteDraft,
+                        onSyncGitHubIndex = browserCallbacks.onSyncGitHubIndex,
+                        onImportWordListClick = browserCallbacks.onImportWordListClick,
+                        onSearchFocusChanged = onBrowserSearchFocusChanged,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
             }
         }
     }
