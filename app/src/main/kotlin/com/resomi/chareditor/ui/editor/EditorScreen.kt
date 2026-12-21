@@ -67,6 +67,8 @@ fun EditorScreen(
     onOpenOrCreateCharacter: (String) -> Boolean,
     onOpenDraft: (String) -> Unit,
     onDeleteDraft: (String) -> Unit,
+    onImportJsonClick: () -> Unit,
+    onExportJsonClick: () -> Unit,
     onMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -105,6 +107,7 @@ fun EditorScreen(
                         onRedo = onRedo,
                         onUpdateGuides = onUpdateGuides,
                         onOpenChars = { showOpenDialog = true },
+                        onExportJson = onExportJsonClick,
                     )
 
                     VerticalDivider()
@@ -124,6 +127,8 @@ fun EditorScreen(
                         RightStudioPanel(
                             uiState = uiState,
                             onToggleBackground = onTogglePreviewBackground,
+                            onImportJson = onImportJsonClick,
+                            onExportJson = onExportJsonClick,
                             onCollapse = { onToggleRightPanel(false) },
                             modifier = Modifier.width(300.dp).fillMaxHeight(),
                         )
@@ -139,6 +144,8 @@ fun EditorScreen(
                         RightStudioPanel(
                             uiState = uiState,
                             onToggleBackground = onTogglePreviewBackground,
+                            onImportJson = onImportJsonClick,
+                            onExportJson = onExportJsonClick,
                             onCollapse = { compactPanelOpen = false },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -167,6 +174,7 @@ private fun LeftStudioRail(
     onRedo: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onOpenChars: () -> Unit,
+    onExportJson: () -> Unit,
 ) {
     var guidesMenuExpanded by remember { mutableStateOf(false) }
 
@@ -233,6 +241,13 @@ private fun LeftStudioRail(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Chars", maxLines = 1)
+        }
+        OutlinedButton(
+            onClick = onExportJson,
+            contentPadding = RAIL_BUTTON_PADDING,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Export", maxLines = 1)
         }
     }
 }
@@ -353,6 +368,8 @@ private fun CenterCanvasStage(
 private fun RightStudioPanel(
     uiState: EditorUiState,
     onToggleBackground: () -> Unit,
+    onImportJson: () -> Unit,
+    onExportJson: () -> Unit,
     onCollapse: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -402,6 +419,24 @@ private fun RightStudioPanel(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onImportJson,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Import JSON", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onExportJson,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Export JSON", maxLines = 1)
+                }
+            }
         }
     }
 }
