@@ -1,15 +1,24 @@
 package com.resomi.chareditor
 
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.resomi.chareditor.ui.editor.EditorScreen
 import com.resomi.chareditor.ui.editor.EditorViewModel
 import com.resomi.chareditor.ui.theme.CharEditorTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 class MainActivity : ComponentActivity() {
     private val editorViewModel: EditorViewModel by viewModels {
@@ -22,6 +31,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             CharEditorTheme {
                 val uiState by editorViewModel.uiState.collectAsStateWithLifecycle()
+
+                val importLauncher =
+                    rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.OpenDocument(),
+                    ) { uri ->
+                        if (uri != null) importFromUri(uri)
+                    }
+
+                val exportLauncher =
+                    rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.CreateDocument("application/json"),
+                    ) { uri ->
+                        if (uri != null) exportToUri(uri)
+                    }
+
                 EditorScreen(
                     uiState = uiState,
                     onUndo = editorViewModel::undo,
@@ -35,6 +59,8 @@ class MainActivity : ComponentActivity() {
                     onOpenOrCreateCharacter = editorViewModel::openOrCreateCharacter,
                     onOpenDraft = editorViewModel::openDraft,
                     onDeleteDraft = editorViewModel::deleteDraft,
+                    onImportJsonClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    onExportJsonClick = { exportLauncher.launch("${uiState.character.code}.json") },
                     onMessageShown = editorViewModel::clearMessage,
                 )
             }
@@ -44,5 +70,75 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         editorViewModel.flushNow()
+    }
+
+    private fun importFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val result =
+                try {
+                    withContext(Dispatchers.IO) { readBoundedUtf8(uri, MAX_IMPORT_BYTES) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    editorViewModel.showMessage("Import failed: ${e.message ?: "I/O error"}")
+                    return@launch
+                }
+            if (result == null) {
+                editorViewModel.showMessage("Could not read selected file")
+                return@launch
+            }
+            editorViewModel.importJson(result)
+        }
+    }
+
+    private fun exportToUri(uri: Uri) {
+        val (code, json) = editorViewModel.exportSnapshot()
+        lifecycleScope.launch {
+            val wrote =
+                try {
+                    withContext(Dispatchers.IO) {
+                        val stream = contentResolver.openOutputStream(uri, "wt") ?: return@withContext false
+                        stream.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        }
+                        true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    editorViewModel.showMessage("Export failed: ${e.message ?: "I/O error"}")
+                    return@launch
+                }
+            if (wrote) {
+                editorViewModel.showMessage("Exported $code.json")
+            } else {
+                editorViewModel.showMessage("Export failed: could not open destination")
+            }
+        }
+    }
+
+    private fun readBoundedUtf8(
+        uri: Uri,
+        maxBytes: Int,
+    ): String? {
+        val stream = contentResolver.openInputStream(uri) ?: return null
+        return stream.use { input ->
+            val buffer = ByteArray(8 * 1024)
+            val output = ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                total += read
+                require(total <= maxBytes) { "File exceeds ${maxBytes / 1024} KB limit" }
+                output.write(buffer, 0, read)
+            }
+            output.toString(Charsets.UTF_8.name())
+        }
+    }
+
+    companion object {
+        private const val MAX_IMPORT_BYTES: Int = 1024 * 1024
     }
 }

@@ -160,6 +160,23 @@ class EditorViewModelTest {
             advanceUntilIdle()
             assertTrue(vm.uiState.value.canUndo)
 
+            // Import golden fixture & export snapshot.
+            val fixtureJson =
+                requireNotNull(javaClass.classLoader?.getResourceAsStream("fixtures/4E8C.json"))
+                    .bufferedReader(Charsets.UTF_8)
+                    .use { it.readText() }
+            vm.importJson(fixtureJson)
+            advanceUntilIdle()
+            val (code, exported) = vm.exportSnapshot()
+            assertEquals("4E8C", code)
+            assertTrue(exported.contains(""""code":"4E8C""""))
+
+            // Invalid JSON surfaces an error message without crashing.
+            vm.clearMessage()
+            vm.importJson("{broken")
+            advanceUntilIdle()
+            assertNotNull(vm.uiState.value.message)
+
             // Corrupted stored draft surfaces recovery message instead of crashing.
             db.draftDao().upsert(
                 DraftEntity(

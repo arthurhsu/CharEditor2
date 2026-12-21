@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.resomi.chareditor.data.repository.CorruptedDraftException
 import com.resomi.chareditor.data.repository.LocalDraftRepository
+import com.resomi.chareditor.domain.codec.CharacterJsonCodec
 import com.resomi.chareditor.domain.history.EditorSnapshot
 import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.model.CharStatus
@@ -246,11 +247,40 @@ class EditorViewModel(
         }
     }
 
+    fun importJson(rawJson: String) {
+        markUserInteracted()
+        viewModelScope.launch {
+            dbMutex.withLock {
+                flushCurrentLocked()
+                val imported =
+                    try {
+                        withContext(ioDispatcher) { draftRepository.importJson(rawJson) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _uiState.update { it.copy(message = "Failed to import JSON: ${e.message ?: "invalid format"}") }
+                        return@withLock
+                    }
+                switchToCharacter(imported, isPersisted = true)
+                _uiState.update { it.copy(message = "Imported ${imported.text} (${imported.code})") }
+            }
+        }
+    }
+
+    fun exportSnapshot(): Pair<String, String> {
+        val current = _uiState.value.character
+        return current.code to CharacterJsonCodec.encode(current)
+    }
+
     fun flushNow() {
         val state = _uiState.value
         val hasStrokes = state.character.glyphs.any { it.strokes.isNotEmpty() }
         if (!state.isPersistedDraft && !hasStrokes) return
         persistCharacterAsync(state.character)
+    }
+
+    fun showMessage(text: String) {
+        _uiState.update { it.copy(message = text) }
     }
 
     fun clearMessage() {
