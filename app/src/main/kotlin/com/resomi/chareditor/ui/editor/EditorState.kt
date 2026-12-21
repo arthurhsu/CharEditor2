@@ -3,13 +3,21 @@ package com.resomi.chareditor.ui.editor
 import com.resomi.chareditor.data.local.DraftEntity
 import com.resomi.chareditor.domain.history.EditorSnapshot
 import com.resomi.chareditor.domain.history.UndoRedoHistory
+import com.resomi.chareditor.domain.math.PointD
 import com.resomi.chareditor.domain.model.CanvasSpec
 import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.Character
 import com.resomi.chareditor.domain.model.Glyph
 import com.resomi.chareditor.domain.model.Pt
+import com.resomi.chareditor.domain.model.Stroke
+import com.resomi.chareditor.domain.model.deduplicateAdjacent
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+enum class EditorTool {
+    DRAW,
+    NODES,
+}
 
 data class GuideConfig(
     val showMiZiGe: Boolean = true,
@@ -68,15 +76,39 @@ data class CanvasViewport(
         screenY: Float,
         stageSizePx: Float,
     ): Pt {
-        if (!stageSizePx.isFinite() || stageSizePx <= 0f) return Pt(0, 0)
-        if (!screenX.isFinite() || !screenY.isFinite()) return Pt(0, 0)
+        val exact = screenToCanvasExact(screenX, screenY, stageSizePx)
+        return Pt(
+            x = exact.x.roundToInt(),
+            y = exact.y.roundToInt(),
+        ).clamped()
+    }
+
+    fun screenToCanvasExact(
+        screenX: Float,
+        screenY: Float,
+        stageSizePx: Float,
+    ): PointD {
+        if (!stageSizePx.isFinite() || stageSizePx <= 0f) return PointD(0.0, 0.0)
+        if (!screenX.isFinite() || !screenY.isFinite()) return PointD(0.0, 0.0)
         val cur = clamped()
         val normX = ((screenX / stageSizePx) - 0.5f - cur.panNormX) / cur.zoom + 0.5f
         val normY = ((screenY / stageSizePx) - 0.5f - cur.panNormY) / cur.zoom + 0.5f
-        return Pt(
-            x = (normX * CanvasSpec.GRID_SIZE).roundToInt(),
-            y = (normY * CanvasSpec.GRID_SIZE).roundToInt(),
-        ).clamped()
+        return PointD(
+            x = normX.toDouble() * CanvasSpec.GRID_SIZE,
+            y = normY.toDouble() * CanvasSpec.GRID_SIZE,
+        )
+    }
+
+    /**
+     * Converts a screen-space distance [px] into zoom-invariant 512x512 canvas units.
+     */
+    fun pxToCanvasUnits(
+        px: Float,
+        stageSizePx: Float,
+    ): Double {
+        if (!px.isFinite() || px <= 0f || !stageSizePx.isFinite() || stageSizePx <= 0f) return 0.0
+        val cur = clamped()
+        return (px.toDouble() / (stageSizePx.toDouble() * cur.zoom.toDouble())) * CanvasSpec.GRID_SIZE
     }
 
     companion object {
@@ -157,6 +189,11 @@ data class EditorUiState(
     val charStatus: CharStatus = CharStatus.DRAFT,
     val isPersistedDraft: Boolean = false,
     val drafts: List<DraftEntity> = emptyList(),
+    val activeTool: EditorTool = EditorTool.DRAW,
+    val selectedStrokeIndex: Int? = null,
+    val selectedNodeIndex: Int? = null,
+    val activeNodeDrag: Pair<Int, Int>? = null,
+    val liveDragStrokes: List<Stroke>? = null,
     val guides: GuideConfig = GuideConfig(),
     val viewport: CanvasViewport = CanvasViewport(),
     val darkPreviewBackground: Boolean = false,
@@ -166,6 +203,23 @@ data class EditorUiState(
     val character: Character get() = history.current.character
     val activeGlyphIndex: Int get() = history.current.activeGlyphIndex
     val activeGlyph: Glyph get() = character.glyphs[activeGlyphIndex]
+    val displayStrokes: List<Stroke> get() = liveDragStrokes ?: activeGlyph.strokes
+    val selectedStroke: Stroke? get() = selectedStrokeIndex?.let { displayStrokes.getOrNull(it) }
+    val selectedNode: Pt?
+        get() {
+            val stroke = selectedStroke ?: return null
+            return selectedNodeIndex?.let { stroke.dots.getOrNull(it) }
+        }
+
+    /** True when deleting the current selection removes the entire stroke rather than a single node. */
+    val deletesWholeStrokeOnDelete: Boolean
+        get() {
+            val stroke = selectedStroke ?: return false
+            val nIdx = selectedNodeIndex ?: return true
+            if (stroke.dots.size <= 2 || nIdx !in stroke.dots.indices) return true
+            val remaining = stroke.dots.filterIndexed { idx, _ -> idx != nIdx }
+            return remaining.deduplicateAdjacent().size < 2
+        }
     val canUndo: Boolean get() = history.canUndo
     val canRedo: Boolean get() = history.canRedo
 }

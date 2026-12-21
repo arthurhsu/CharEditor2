@@ -42,6 +42,9 @@ sealed interface NodeEditHit {
         val strokeIndex: Int,
         val distance: Double,
     ) : NodeEditHit
+
+    /** Tap landed on the selected stroke's curve inside [HitTestMath.DEFAULT_MIN_INSERT_CLEARANCE] of a node. */
+    data object DeadZone : NodeEditHit
 }
 
 /**
@@ -152,7 +155,7 @@ object HitTestMath {
      * Resolves Node Edit taps with strict priority:
      * 1. Existing node on the selected stroke
      * 2. Curve insertion on the selected stroke (requiring [minInsertClearance] from existing nodes;
-     *    taps inside the clearance dead-zone return `null` rather than accidentally selecting another stroke)
+     *    taps inside the clearance dead-zone return [NodeEditHit.DeadZone] rather than deselecting)
      * 3. Any other stroke (node or curve)
      * 4. Empty canvas (`null`)
      */
@@ -185,8 +188,8 @@ object HitTestMath {
                         dot == insertPt || hypot(hit.point.x - dot.x, hit.point.y - dot.y) < minInsertClearance
                     }
                 if (tooCloseToExisting) {
-                    // Dead-zone near an existing node on the selected stroke: do not switch strokes.
-                    return null
+                    // Dead-zone near an existing node on the selected stroke: preserve selection as a no-op.
+                    return NodeEditHit.DeadZone
                 }
                 val insertIndex = mapSegmentEndToRawIndex(selectedDots, hit.segmentIndex)
                 return NodeEditHit.InsertOnCurve(

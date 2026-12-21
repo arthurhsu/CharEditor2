@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
@@ -56,11 +58,19 @@ private val RAIL_BUTTON_PADDING = PaddingValues(horizontal = 8.dp, vertical = 6.
 @Composable
 fun EditorScreen(
     uiState: EditorUiState,
+    onSelectTool: (EditorTool) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
     onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
+    onSelectStroke: (Int?, Int?) -> Unit,
+    onBeginNodeDrag: (Int, Int) -> Unit,
+    onPreviewMoveNode: (Int, Int, Pt) -> Unit,
+    onCommitNodeDrag: () -> Unit,
+    onCancelNodeDrag: () -> Unit,
+    onInsertNodeOnCurve: (Int, Int, Pt) -> Unit,
+    onDeleteSelectedNodeOrStroke: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onTogglePreviewBackground: () -> Unit,
     onToggleRightPanel: (Boolean?) -> Unit,
@@ -103,6 +113,7 @@ fun EditorScreen(
                 Row(modifier = Modifier.fillMaxSize()) {
                     LeftStudioRail(
                         uiState = uiState,
+                        onSelectTool = onSelectTool,
                         onUndo = onUndo,
                         onRedo = onRedo,
                         onUpdateGuides = onUpdateGuides,
@@ -118,6 +129,13 @@ fun EditorScreen(
                         onUpdateViewport = onUpdateViewport,
                         onResetViewport = onResetViewport,
                         onStrokeCommitted = onStrokeCommitted,
+                        onSelectStroke = onSelectStroke,
+                        onBeginNodeDrag = onBeginNodeDrag,
+                        onPreviewMoveNode = onPreviewMoveNode,
+                        onCommitNodeDrag = onCommitNodeDrag,
+                        onCancelNodeDrag = onCancelNodeDrag,
+                        onInsertNodeOnCurve = onInsertNodeOnCurve,
+                        onDeleteSelectedNodeOrStroke = onDeleteSelectedNodeOrStroke,
                         onToggleRightPanel = togglePanel,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -170,6 +188,7 @@ fun EditorScreen(
 @Composable
 private fun LeftStudioRail(
     uiState: EditorUiState,
+    onSelectTool: (EditorTool) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
@@ -189,10 +208,15 @@ private fun LeftStudioRail(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = "Draw",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
+        RailToolButton(
+            label = "Draw",
+            selected = uiState.activeTool == EditorTool.DRAW,
+            onClick = { onSelectTool(EditorTool.DRAW) },
+        )
+        RailToolButton(
+            label = "Nodes",
+            selected = uiState.activeTool == EditorTool.NODES,
+            onClick = { onSelectTool(EditorTool.NODES) },
         )
 
         HorizontalDivider()
@@ -248,6 +272,31 @@ private fun LeftStudioRail(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Export", maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun RailToolButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    if (selected) {
+        Button(
+            onClick = onClick,
+            contentPadding = RAIL_BUTTON_PADDING,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(label, maxLines = 1)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            contentPadding = RAIL_BUTTON_PADDING,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(label, maxLines = 1)
         }
     }
 }
@@ -311,6 +360,13 @@ private fun CenterCanvasStage(
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
     onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
+    onSelectStroke: (Int?, Int?) -> Unit,
+    onBeginNodeDrag: (Int, Int) -> Unit,
+    onPreviewMoveNode: (Int, Int, Pt) -> Unit,
+    onCommitNodeDrag: () -> Unit,
+    onCancelNodeDrag: () -> Unit,
+    onInsertNodeOnCurve: (Int, Int, Pt) -> Unit,
+    onDeleteSelectedNodeOrStroke: () -> Unit,
     onToggleRightPanel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -347,19 +403,77 @@ private fun CenterCanvasStage(
             }
         }
 
+        if (uiState.activeTool == EditorTool.NODES) {
+            NodeEditContextBar(
+                uiState = uiState,
+                onDeleteSelectedNodeOrStroke = onDeleteSelectedNodeOrStroke,
+            )
+        }
+
         BoxWithConstraints(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             val stageSide = minOf(maxWidth, maxHeight)
             CalligraphyCanvas(
-                strokes = uiState.activeGlyph.strokes,
+                strokes = uiState.displayStrokes,
+                activeTool = uiState.activeTool,
+                selectedStrokeIndex = uiState.selectedStrokeIndex,
+                selectedNodeIndex = uiState.selectedNodeIndex,
                 guides = uiState.guides,
                 viewport = uiState.viewport,
                 onUpdateViewport = onUpdateViewport,
                 onStrokeCommitted = onStrokeCommitted,
+                onSelectStroke = onSelectStroke,
+                onBeginNodeDrag = onBeginNodeDrag,
+                onPreviewMoveNode = onPreviewMoveNode,
+                onCommitNodeDrag = onCommitNodeDrag,
+                onCancelNodeDrag = onCancelNodeDrag,
+                onInsertNodeOnCurve = onInsertNodeOnCurve,
                 modifier = Modifier.size(stageSide),
             )
+        }
+    }
+}
+
+@Composable
+private fun NodeEditContextBar(
+    uiState: EditorUiState,
+    onDeleteSelectedNodeOrStroke: () -> Unit,
+) {
+    val selectedStroke = uiState.selectedStroke
+    val selectedNode = uiState.selectedNode
+    val statusText =
+        when {
+            selectedStroke == null -> "Tap a stroke to edit its nodes"
+            selectedNode != null ->
+                "Stroke #${(uiState.selectedStrokeIndex ?: 0) + 1} · " +
+                    "Node #${(uiState.selectedNodeIndex ?: 0) + 1} (${selectedNode.x}, ${selectedNode.y})"
+            else ->
+                "Stroke #${(uiState.selectedStrokeIndex ?: 0) + 1} (${selectedStroke.dots.size} pts) · " +
+                    "Drag a node or tap curve to insert"
+        }
+
+    Row(
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (selectedStroke != null) {
+            TextButton(onClick = onDeleteSelectedNodeOrStroke) {
+                Text(
+                    text = if (uiState.deletesWholeStrokeOnDelete) "Delete Stroke" else "Delete Node",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }
@@ -407,7 +521,7 @@ private fun RightStudioPanel(
             HorizontalDivider()
 
             PreviewStrip(
-                strokes = uiState.activeGlyph.strokes,
+                strokes = uiState.displayStrokes,
                 darkBackground = uiState.darkPreviewBackground,
                 onToggleBackground = onToggleBackground,
             )
