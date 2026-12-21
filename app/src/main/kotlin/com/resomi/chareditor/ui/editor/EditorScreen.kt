@@ -22,6 +22,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.resomi.chareditor.domain.model.Pt
+import kotlin.math.roundToInt
 
 private val RAIL_BUTTON_PADDING = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
 
@@ -42,6 +44,8 @@ fun EditorScreen(
     uiState: EditorUiState,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
+    onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
+    onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
     onMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
@@ -69,6 +73,8 @@ fun EditorScreen(
 
             CenterCanvasStage(
                 uiState = uiState,
+                onUpdateViewport = onUpdateViewport,
+                onResetViewport = onResetViewport,
                 onStrokeCommitted = onStrokeCommitted,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
@@ -123,6 +129,8 @@ private fun LeftStudioRail(
 @Composable
 private fun CenterCanvasStage(
     uiState: EditorUiState,
+    onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
+    onResetViewport: () -> Unit,
     onStrokeCommitted: (List<Pt>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -132,6 +140,7 @@ private fun CenterCanvasStage(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -142,6 +151,12 @@ private fun CenterCanvasStage(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            TextButton(
+                onClick = onResetViewport,
+                enabled = uiState.viewport.zoom > 1.01f,
+            ) {
+                Text("${(uiState.viewport.zoom * 100).roundToInt()}%")
+            }
         }
 
         BoxWithConstraints(
@@ -151,6 +166,8 @@ private fun CenterCanvasStage(
             val stageSide = minOf(maxWidth, maxHeight)
             CalligraphyCanvas(
                 strokes = uiState.activeGlyph.strokes,
+                viewport = uiState.viewport,
+                onUpdateViewport = onUpdateViewport,
                 onStrokeCommitted = onStrokeCommitted,
                 modifier = Modifier.size(stageSide),
             )

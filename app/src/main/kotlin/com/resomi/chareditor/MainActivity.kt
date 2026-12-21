@@ -26,6 +26,8 @@ class MainActivity : ComponentActivity() {
                     uiState = uiState,
                     onUndo = editorViewModel::undo,
                     onRedo = editorViewModel::redo,
+                    onUpdateViewport = editorViewModel::updateViewport,
+                    onResetViewport = editorViewModel::resetViewport,
                     onStrokeCommitted = editorViewModel::commitDrawnStroke,
                     onMessageShown = editorViewModel::clearMessage,
                 )
