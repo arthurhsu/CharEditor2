@@ -5,6 +5,7 @@ import com.resomi.chareditor.domain.model.Stroke
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,13 +25,14 @@ class HitTestMathTest {
     }
 
     @Test
-    fun resolveNodeEditHit_enforcesPriorityDeadZoneAndDuplicateDotInsertIndex() {
+    fun resolveNodeEditHit_enforcesPriorityDeadZoneOtherStrokeAndDuplicateDotInsertIndex() {
         val strokes =
             listOf(
                 // Contains duplicate first dot to verify raw insertIndex mapping.
                 Stroke(listOf(Pt(100, 100), Pt(100, 100), Pt(250, 100), Pt(400, 100))),
                 Stroke(listOf(Pt(100, 106), Pt(400, 106))),
                 Stroke(listOf(Pt(450, 450))), // 1-point stroke
+                Stroke(listOf(Pt(100, 114), Pt(400, 114))),
             )
 
         // 1. Existing node on selected stroke wins.
@@ -61,7 +63,7 @@ class HitTestMathTest {
         assertEquals(3, ins.insertIndex)
         assertEquals(Pt(325, 100), ins.point)
 
-        // 3. Dead-zone tap near existing node on selected stroke must NOT fall through to stroke 1 (6px away).
+        // 3. Dead-zone tap near existing node on selected stroke returns DeadZone (no-op, never deselects).
         val deadZone =
             HitTestMath.resolveNodeEditHit(
                 strokes = strokes,
@@ -72,9 +74,22 @@ class HitTestMathTest {
                 curveHitRadius = 12.0,
                 minInsertClearance = 15.0,
             )
-        assertNull(deadZone)
+        assertEquals(NodeEditHit.DeadZone, deadZone)
 
-        // 4. Tap on 1-point stroke matches via node hit as OtherStroke.
+        // 4. Priority 3: OtherStroke via curve hit picks closest non-selected stroke.
+        val otherCurve =
+            HitTestMath.resolveNodeEditHit(
+                strokes = strokes,
+                selectedStrokeIndex = 2,
+                x = 200.0,
+                y = 113.0,
+                nodeHitRadius = 8.0,
+                curveHitRadius = 12.0,
+            )
+        assertTrue(otherCurve is NodeEditHit.OtherStroke)
+        assertEquals(3, (otherCurve as NodeEditHit.OtherStroke).strokeIndex)
+
+        // 5. Tap on 1-point stroke matches via node hit as OtherStroke.
         val onePt =
             HitTestMath.resolveNodeEditHit(
                 strokes = strokes,
@@ -87,7 +102,7 @@ class HitTestMathTest {
         assertTrue(onePt is NodeEditHit.OtherStroke)
         assertEquals(2, (onePt as NodeEditHit.OtherStroke).strokeIndex)
 
-        // 5. Out-of-bounds selectedStrokeIndex safely falls back to checking strokes / empty canvas.
+        // 6. Out-of-bounds selectedStrokeIndex safely falls back to checking strokes / empty canvas.
         val empty =
             HitTestMath.resolveNodeEditHit(
                 strokes = strokes,
@@ -100,16 +115,22 @@ class HitTestMathTest {
         assertNull(empty)
     }
 
-    @Test(expected = IllegalArgumentException::class)
+    @Test
     fun resolveNodeEditHit_rejectsNaNAndNegativeRadiiEagerly() {
-        HitTestMath.resolveNodeEditHit(
-            strokes = emptyList(),
-            selectedStrokeIndex = null,
-            x = 10.0,
-            y = 10.0,
-            nodeHitRadius = 10.0,
-            curveHitRadius = 10.0,
-            minInsertClearance = Double.NaN,
-        )
+        assertThrows(IllegalArgumentException::class.java) {
+            HitTestMath.resolveNodeEditHit(emptyList(), null, Double.NaN, 10.0, 10.0, 10.0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HitTestMath.resolveNodeEditHit(emptyList(), null, 10.0, Double.POSITIVE_INFINITY, 10.0, 10.0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HitTestMath.resolveNodeEditHit(emptyList(), null, 10.0, 10.0, -1.0, 10.0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HitTestMath.resolveNodeEditHit(emptyList(), null, 10.0, 10.0, 10.0, -0.5)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HitTestMath.resolveNodeEditHit(emptyList(), null, 10.0, 10.0, 10.0, 10.0, Double.NaN)
+        }
     }
 }

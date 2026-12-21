@@ -105,6 +105,221 @@ class EditorViewModel(
         }
     }
 
+    fun selectTool(tool: EditorTool) {
+        _uiState.update { state ->
+            val strokes = state.activeGlyph.strokes
+            val nextStrokeIdx =
+                when (tool) {
+                    EditorTool.DRAW -> state.selectedStrokeIndex?.takeIf { it in strokes.indices }
+                    EditorTool.NODES ->
+                        state.selectedStrokeIndex?.takeIf { it in strokes.indices }
+                            ?: strokes.indices.lastOrNull()
+                }
+            state.copy(
+                activeTool = tool,
+                selectedStrokeIndex = nextStrokeIdx,
+                selectedNodeIndex = null,
+                activeNodeDrag = null,
+                liveDragStrokes = null,
+            )
+        }
+    }
+
+    fun selectStroke(
+        strokeIndex: Int?,
+        nodeIndex: Int? = null,
+    ) {
+        _uiState.update { state ->
+            val strokes = state.activeGlyph.strokes
+            val validStroke = strokeIndex?.takeIf { it in strokes.indices }
+            val validNode =
+                if (validStroke != null && nodeIndex != null && nodeIndex in strokes[validStroke].dots.indices) {
+                    nodeIndex
+                } else {
+                    null
+                }
+            state.copy(
+                selectedStrokeIndex = validStroke,
+                selectedNodeIndex = validNode,
+                activeNodeDrag = null,
+                liveDragStrokes = null,
+            )
+        }
+    }
+
+    fun beginNodeDrag(
+        strokeIndex: Int,
+        dotIndex: Int,
+    ) {
+        _uiState.update { cur ->
+            if (cur.activeTool != EditorTool.NODES) return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            if (strokeIndex !in baseStrokes.indices) return@update cur
+            if (dotIndex !in baseStrokes[strokeIndex].dots.indices) return@update cur
+            cur.copy(
+                selectedStrokeIndex = strokeIndex,
+                selectedNodeIndex = dotIndex,
+                activeNodeDrag = strokeIndex to dotIndex,
+                liveDragStrokes = null,
+            )
+        }
+    }
+
+    fun previewMoveNode(
+        strokeIndex: Int,
+        dotIndex: Int,
+        target: Pt,
+    ) {
+        val clamped = target.clamped()
+        _uiState.update { cur ->
+            if (cur.activeTool != EditorTool.NODES) return@update cur
+            if (cur.activeNodeDrag != (strokeIndex to dotIndex)) return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            if (strokeIndex !in baseStrokes.indices) return@update cur
+            val baseDots = baseStrokes[strokeIndex].dots
+            if (dotIndex !in baseDots.indices) return@update cur
+            val updatedDots = baseDots.toMutableList().apply { this[dotIndex] = clamped }
+            val updatedStrokes =
+                baseStrokes.mapIndexed { idx, stroke ->
+                    if (idx == strokeIndex) stroke.copy(dots = updatedDots) else stroke
+                }
+            cur.copy(
+                selectedStrokeIndex = strokeIndex,
+                selectedNodeIndex = dotIndex,
+                liveDragStrokes = updatedStrokes,
+            )
+        }
+    }
+
+    fun commitNodeDrag() {
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val dragTarget = cur.activeNodeDrag ?: return@update cur.copy(liveDragStrokes = null)
+            val preview = cur.liveDragStrokes
+            if (preview == null || cur.activeTool != EditorTool.NODES) {
+                return@update cur.copy(activeNodeDrag = null, liveDragStrokes = null)
+            }
+            val sIdx = dragTarget.first
+            if (sIdx !in preview.indices || sIdx !in cur.activeGlyph.strokes.indices) {
+                return@update cur.copy(activeNodeDrag = null, liveDragStrokes = null)
+            }
+            val origDots = cur.activeGlyph.strokes[sIdx].dots
+            val movedDots = preview[sIdx].dots
+            if (movedDots == origDots) {
+                return@update cur.copy(activeNodeDrag = null, liveDragStrokes = null)
+            }
+            // Reject degenerate collapse of a multi-point stroke onto a single unique point.
+            if (origDots.deduplicateAdjacent().size >= 2 && movedDots.deduplicateAdjacent().size < 2) {
+                return@update cur.copy(
+                    activeNodeDrag = null,
+                    liveDragStrokes = null,
+                    message = "Cannot collapse stroke to a single point",
+                )
+            }
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = preview,
+                    selectedStrokeIndex = sIdx,
+                    selectedNodeIndex = dragTarget.second,
+                )
+            nextCharacter = built
+            nextState
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
+    fun cancelNodeDrag() {
+        _uiState.update { cur ->
+            if (cur.activeNodeDrag != null || cur.liveDragStrokes != null) {
+                cur.copy(activeNodeDrag = null, liveDragStrokes = null)
+            } else {
+                cur
+            }
+        }
+    }
+
+    fun insertNodeOnCurve(
+        strokeIndex: Int,
+        insertIndex: Int,
+        point: Pt,
+    ) {
+        val clamped = point.clamped()
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val baseStrokes = cur.activeGlyph.strokes
+            if (strokeIndex !in baseStrokes.indices) return@update cur
+            val baseDots = baseStrokes[strokeIndex].dots
+            val safeInsert = insertIndex.coerceIn(0, baseDots.size)
+            val updatedDots = baseDots.toMutableList().apply { add(safeInsert, clamped) }
+            val updatedStrokes =
+                baseStrokes.mapIndexed { idx, stroke ->
+                    if (idx == strokeIndex) stroke.copy(dots = updatedDots) else stroke
+                }
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = updatedStrokes,
+                    selectedStrokeIndex = strokeIndex,
+                    selectedNodeIndex = safeInsert,
+                )
+            nextCharacter = built
+            nextState
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
+    fun deleteSelectedNodeOrStroke() {
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val sIdx = cur.selectedStrokeIndex ?: return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            if (sIdx !in baseStrokes.indices) return@update cur
+            val stroke = baseStrokes[sIdx]
+            val nIdx = cur.selectedNodeIndex
+
+            val updatedStrokes: List<Stroke>
+            val nextSelectedStroke: Int?
+            val nextSelectedNode: Int?
+
+            if (cur.deletesWholeStrokeOnDelete || nIdx == null || nIdx !in stroke.dots.indices) {
+                // Delete the whole stroke rather than leaving a degenerate 1-point stroke.
+                updatedStrokes = baseStrokes.filterIndexed { idx, _ -> idx != sIdx }
+                nextSelectedStroke =
+                    if (updatedStrokes.isEmpty()) null else sIdx.coerceAtMost(updatedStrokes.lastIndex)
+                nextSelectedNode = null
+            } else {
+                val remainingDots = stroke.dots.filterIndexed { idx, _ -> idx != nIdx }
+                updatedStrokes =
+                    baseStrokes.mapIndexed { idx, s ->
+                        if (idx == sIdx) s.copy(dots = remainingDots) else s
+                    }
+                nextSelectedStroke = sIdx
+                nextSelectedNode = nIdx.coerceAtMost(remainingDots.lastIndex)
+            }
+
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = updatedStrokes,
+                    selectedStrokeIndex = nextSelectedStroke,
+                    selectedNodeIndex = nextSelectedNode,
+                )
+            nextCharacter = built
+            nextState
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
     /**
      * Simplifies a finger/mouse stroke synchronously on release and records a unified Undo snapshot.
      */
@@ -115,29 +330,31 @@ class EditorViewModel(
 
         val simplified = StrokeSimplifier.simplify(cleanedRaw, tolerance = StrokeSimplifier.DEFAULT_TOLERANCE)
         val strokeDots = if (simplified.dots.size >= 2) simplified.dots else cleanedRaw
-        lateinit var nextCharacter: Character
+        var nextCharacter: Character? = null
         _uiState.update { cur ->
-            val activeIdx = cur.activeGlyphIndex
-            val currentGlyph = cur.activeGlyph
-            val updatedGlyph = currentGlyph.copy(strokes = currentGlyph.strokes + Stroke(strokeDots))
-            val updatedGlyphs =
-                cur.character.glyphs.mapIndexed { idx, glyph ->
-                    if (idx == activeIdx) updatedGlyph else glyph
-                }
-            nextCharacter = cur.character.copy(glyphs = updatedGlyphs)
-            cur.copy(history = cur.history.push(EditorSnapshot(nextCharacter, activeGlyphIndex = activeIdx)))
+            nextCharacter = null
+            val updatedStrokes = cur.activeGlyph.strokes + Stroke(strokeDots)
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = updatedStrokes,
+                    selectedStrokeIndex = updatedStrokes.lastIndex,
+                    selectedNodeIndex = null,
+                )
+            nextCharacter = built
+            nextState
         }
-        persistCharacterAsync(nextCharacter)
+        nextCharacter?.let(::persistCharacterAsync)
     }
 
     fun undo() {
         markUserInteracted()
         var target: Character? = null
         _uiState.update { cur ->
+            target = null
             if (!cur.canUndo) return@update cur
             val nextHistory = cur.history.undo()
             target = nextHistory.current.character
-            cur.copy(history = nextHistory)
+            cur.copy(history = nextHistory).sanitizeSelection()
         }
         target?.let(::persistCharacterAsync)
     }
@@ -146,10 +363,11 @@ class EditorViewModel(
         markUserInteracted()
         var target: Character? = null
         _uiState.update { cur ->
+            target = null
             if (!cur.canRedo) return@update cur
             val nextHistory = cur.history.redo()
             target = nextHistory.current.character
-            cur.copy(history = nextHistory)
+            cur.copy(history = nextHistory).sanitizeSelection()
         }
         target?.let(::persistCharacterAsync)
     }
@@ -324,8 +542,52 @@ class EditorViewModel(
                 history = cur.history.reset(EditorSnapshot(character, activeGlyphIndex = 0)),
                 charStatus = entity?.status ?: CharStatus.DRAFT,
                 isPersistedDraft = isPersisted || entity != null,
+                selectedStrokeIndex = null,
+                selectedNodeIndex = null,
+                activeNodeDrag = null,
+                liveDragStrokes = null,
                 viewport = CanvasViewport(),
             )
         }
+    }
+
+    private fun EditorUiState.withCommittedStrokes(
+        updatedStrokes: List<Stroke>,
+        selectedStrokeIndex: Int?,
+        selectedNodeIndex: Int?,
+    ): Pair<EditorUiState, Character> {
+        val activeIdx = activeGlyphIndex
+        val updatedGlyph = activeGlyph.copy(strokes = updatedStrokes)
+        val updatedGlyphs =
+            character.glyphs.mapIndexed { idx, glyph ->
+                if (idx == activeIdx) updatedGlyph else glyph
+            }
+        val built = character.copy(glyphs = updatedGlyphs)
+        val nextState =
+            copy(
+                history = history.push(EditorSnapshot(built, activeGlyphIndex = activeIdx)),
+                selectedStrokeIndex = selectedStrokeIndex,
+                selectedNodeIndex = selectedNodeIndex,
+                activeNodeDrag = null,
+                liveDragStrokes = null,
+            )
+        return nextState to built
+    }
+
+    private fun EditorUiState.sanitizeSelection(): EditorUiState {
+        val strokes = activeGlyph.strokes
+        val validStroke = selectedStrokeIndex?.takeIf { it in strokes.indices }
+        val validNode =
+            if (validStroke != null && selectedNodeIndex != null && selectedNodeIndex in strokes[validStroke].dots.indices) {
+                selectedNodeIndex
+            } else {
+                null
+            }
+        return copy(
+            selectedStrokeIndex = validStroke,
+            selectedNodeIndex = validNode,
+            activeNodeDrag = null,
+            liveDragStrokes = null,
+        )
     }
 }

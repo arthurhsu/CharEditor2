@@ -21,6 +21,9 @@ object StudioPalette {
     val PaperDark: Color = Color(0xFF161A1E)
     val InkDark: Color = Color(0xFFF2EFE9)
     val GuideSealRed: Color = Color(0xFF8C2D2D)
+    val SelectionAccent: Color = Color(0xFF1E6FA8)
+    val NodeFill: Color = Color(0xFFFFFFFF)
+    val NodeSelectedFill: Color = Color(0xFFD94A38)
 }
 
 private val CONCENTRIC_RATIOS = floatArrayOf(0.50f, 0.75f, 0.80f, 0.90f, 1.00f)
@@ -47,6 +50,8 @@ fun DrawScope.drawCachedStrokes(
     inkColor: Color,
     reusablePath: Path,
     strokeWidthCanvasUnits: Float = CanvasSpec.DEFAULT_STROKE_WIDTH,
+    selectedStrokeIndex: Int? = null,
+    selectedStrokeColor: Color = StudioPalette.SelectionAccent,
     inProgressDots: List<Pt>? = null,
     inProgressColor: Color = inkColor.copy(alpha = 0.7f),
 ) {
@@ -60,13 +65,56 @@ fun DrawScope.drawCachedStrokes(
             join = StrokeJoin.Round,
         )
 
-    for (geom in cachedStrokes) {
-        drawGeometry(geom.segments, geom.singlePoint, scale, inkColor, strokeStyle, reusablePath)
+    for (idx in cachedStrokes.indices) {
+        val geom = cachedStrokes[idx]
+        val color = if (idx == selectedStrokeIndex) selectedStrokeColor else inkColor
+        drawGeometry(geom.segments, geom.singlePoint, scale, color, strokeStyle, reusablePath)
     }
     if (!inProgressDots.isNullOrEmpty()) {
         val liveSegments = SplineMath.computeSegments(inProgressDots)
         val liveSingle = if (liveSegments.isEmpty()) inProgressDots.firstOrNull() else null
         drawGeometry(liveSegments, liveSingle, scale, inProgressColor, strokeStyle, reusablePath)
+    }
+}
+
+/**
+ * Draws zoom-compensated node handles on [stroke] in Node Edit mode.
+ */
+fun DrawScope.drawStrokeNodes(
+    stroke: Stroke,
+    selectedNodeIndex: Int?,
+    viewportZoom: Float,
+) {
+    val scale = size.minDimension / CanvasSpec.GRID_SIZE.toFloat()
+    if (scale <= 0f) return
+    val zoom = viewportZoom.coerceAtLeast(1f)
+    val baseRadius = (6.5f * scale / zoom).coerceAtLeast(3f / zoom)
+    val borderWidth = (2.2f * scale / zoom).coerceAtLeast(1f / zoom)
+
+    // Draw unselected nodes first, then the selected node last so it is never occluded.
+    for (i in stroke.dots.indices) {
+        if (i == selectedNodeIndex) continue
+        val pt = stroke.dots[i]
+        val center = Offset(pt.x * scale, pt.y * scale)
+        drawCircle(color = StudioPalette.NodeFill, radius = baseRadius, center = center)
+        drawCircle(
+            color = StudioPalette.SelectionAccent,
+            radius = baseRadius,
+            center = center,
+            style = ComposeStroke(width = borderWidth),
+        )
+    }
+    if (selectedNodeIndex != null && selectedNodeIndex in stroke.dots.indices) {
+        val pt = stroke.dots[selectedNodeIndex]
+        val center = Offset(pt.x * scale, pt.y * scale)
+        val radius = baseRadius * 1.3f
+        drawCircle(color = StudioPalette.NodeSelectedFill, radius = radius, center = center)
+        drawCircle(
+            color = StudioPalette.NodeFill,
+            radius = radius,
+            center = center,
+            style = ComposeStroke(width = borderWidth),
+        )
     }
 }
 

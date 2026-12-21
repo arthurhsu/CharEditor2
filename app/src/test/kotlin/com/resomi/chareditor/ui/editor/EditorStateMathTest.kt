@@ -39,6 +39,11 @@ class EditorStateMathTest {
         assertEquals(CanvasViewport.MAX_ZOOM, clampedHigh.zoom, 1e-5f)
         val reset = clampedHigh.zoomAndPan(0.01f, 0f, 0f, 384f, 384f, stage)
         assertEquals(CanvasViewport(1f, 0f, 0f), reset)
+
+        // Screen-space hit radius scales inversely with zoom so touch targets stay zoom-invariant.
+        assertEquals(32.0, CanvasViewport(zoom = 1f).pxToCanvasUnits(48f, stage), 1e-5)
+        assertEquals(16.0, CanvasViewport(zoom = 2f).pxToCanvasUnits(48f, stage), 1e-5)
+        assertEquals(0.0, CanvasViewport(zoom = 2f).pxToCanvasUnits(-1f, stage), 1e-5)
     }
 
     @Test

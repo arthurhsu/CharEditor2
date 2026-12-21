@@ -242,4 +242,138 @@ class EditorViewModelTest {
             vm.toggleRightPanel(false)
             assertFalse(vm.uiState.value.rightPanelExpanded)
         }
+
+    @Test
+    fun nodeEdit_dragCoalescesSessionGuardsInsertAndDeleteRules() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            advanceUntilIdle()
+
+            // Draw a 2-point horizontal stroke and enter Node Edit mode.
+            vm.commitDrawnStroke(listOf(Pt(100, 200), Pt(400, 200)))
+            advanceUntilIdle()
+            vm.selectTool(EditorTool.NODES)
+            assertEquals(EditorTool.NODES, vm.uiState.value.activeTool)
+            assertEquals(0, vm.uiState.value.selectedStrokeIndex)
+
+            // previewMoveNode without beginNodeDrag is ignored (prevents stale gesture mutation).
+            vm.previewMoveNode(0, 0, Pt(50, 50))
+            assertNull(vm.uiState.value.liveDragStrokes)
+
+            // Dragging a 2-point stroke node onto the other endpoint is rejected instead of collapsing to 1 pt.
+            vm.beginNodeDrag(0, 0)
+            vm.previewMoveNode(0, 0, Pt(400, 200))
+            vm.commitNodeDrag()
+            assertEquals(
+                Pt(100, 200),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots[0],
+            )
+            assertTrue(
+                vm.uiState.value.message
+                    ?.contains("collapse") == true,
+            )
+            vm.clearMessage()
+
+            // Insert a midpoint node -> now 3 points, selected node = 1.
+            vm.insertNodeOnCurve(strokeIndex = 0, insertIndex = 1, point = Pt(250, 220))
+            advanceUntilIdle()
+            assertEquals(
+                3,
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots.size,
+            )
+            assertEquals(1, vm.uiState.value.selectedNodeIndex)
+            assertFalse(vm.uiState.value.deletesWholeStrokeOnDelete)
+
+            // Out-of-bounds indices are safely ignored.
+            vm.insertNodeOnCurve(strokeIndex = 99, insertIndex = 0, point = Pt(10, 10))
+            assertEquals(1, vm.uiState.value.activeGlyph.strokes.size)
+
+            // Multiple previewMoveNode calls coalesce into a single Undo snapshot on commit (with clamping).
+            vm.beginNodeDrag(0, 1)
+            vm.previewMoveNode(0, 1, Pt(250, 250))
+            vm.previewMoveNode(0, 1, Pt(600, -10))
+            assertEquals(
+                Pt(511, 0),
+                vm.uiState.value.displayStrokes[0]
+                    .dots[1],
+            )
+            vm.previewMoveNode(0, 1, Pt(260, 280))
+            assertEquals(
+                Pt(250, 220),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots[1],
+            )
+            vm.commitNodeDrag()
+            advanceUntilIdle()
+            assertEquals(
+                Pt(260, 280),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots[1],
+            )
+
+            // Zero-delta drag (back to original point) does not push a duplicate Undo snapshot.
+            val historyBefore = vm.uiState.value.history
+            vm.beginNodeDrag(0, 1)
+            vm.previewMoveNode(0, 1, Pt(280, 280))
+            vm.previewMoveNode(0, 1, Pt(260, 280))
+            vm.commitNodeDrag()
+            assertEquals(historyBefore, vm.uiState.value.history)
+
+            // Concurrent Undo mid-drag invalidates the drag session so late preview/commit cannot overwrite Undo.
+            vm.beginNodeDrag(0, 1)
+            vm.previewMoveNode(0, 1, Pt(300, 300))
+            vm.undo()
+            advanceUntilIdle()
+            assertEquals(
+                Pt(250, 220),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots[1],
+            )
+            vm.previewMoveNode(0, 1, Pt(320, 320))
+            vm.commitNodeDrag()
+            assertEquals(
+                Pt(250, 220),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots[1],
+            )
+
+            // Deleting node 2 from a 3-point stroke leaves 2 points and clamps selectedNodeIndex.
+            vm.selectStroke(0, 2)
+            vm.deleteSelectedNodeOrStroke()
+            advanceUntilIdle()
+            assertEquals(
+                2,
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots.size,
+            )
+            assertEquals(1, vm.uiState.value.selectedNodeIndex)
+            assertTrue(vm.uiState.value.deletesWholeStrokeOnDelete)
+
+            // Deleting when selectedNodeIndex == null removes the whole stroke.
+            vm.selectStroke(0, null)
+            assertTrue(vm.uiState.value.deletesWholeStrokeOnDelete)
+            vm.deleteSelectedNodeOrStroke()
+            advanceUntilIdle()
+            assertTrue(
+                vm.uiState.value.activeGlyph.strokes
+                    .isEmpty(),
+            )
+            assertNull(vm.uiState.value.selectedStrokeIndex)
+
+            // Duplicate-point 3-dot stroke [A, A, B] with B selected marks deletesWholeStrokeOnDelete = true.
+            vm.undo()
+            advanceUntilIdle()
+            vm.insertNodeOnCurve(0, 1, Pt(100, 200))
+            advanceUntilIdle()
+            vm.selectStroke(0, 2)
+            assertTrue(vm.uiState.value.deletesWholeStrokeOnDelete)
+            vm.deleteSelectedNodeOrStroke()
+            advanceUntilIdle()
+            assertTrue(
+                vm.uiState.value.activeGlyph.strokes
+                    .isEmpty(),
+            )
+        }
 }
