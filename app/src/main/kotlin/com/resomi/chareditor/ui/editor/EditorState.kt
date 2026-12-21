@@ -1,5 +1,6 @@
 package com.resomi.chareditor.ui.editor
 
+import com.resomi.chareditor.data.local.DraftEntity
 import com.resomi.chareditor.domain.history.EditorSnapshot
 import com.resomi.chareditor.domain.history.UndoRedoHistory
 import com.resomi.chareditor.domain.model.CanvasSpec
@@ -121,6 +122,28 @@ fun stabilizeTouchSamples(
 private const val LIFT_JITTER_WINDOW_MS: Long = 30L
 private const val LIFT_JITTER_MAX_PX: Double = 4.0
 
+/**
+ * Parses either a single BMP CJK character (e.g., "永") or a 4-hex codepoint (e.g., "6C38", "U+6C38", "0x6C38").
+ * Returns the single BMP CJK character string, or `null` if invalid/out of U+4000..U+9FFF.
+ */
+fun parseCjkCharacterInput(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    if (Character.isValidBmpCjk(trimmed)) return trimmed
+
+    val hex =
+        when {
+            trimmed.startsWith("U+", ignoreCase = true) -> trimmed.drop(2)
+            trimmed.startsWith("0x", ignoreCase = true) -> trimmed.drop(2)
+            else -> trimmed
+        }
+    if (hex.length != 4) return null
+    val cp = hex.toIntOrNull(16) ?: return null
+    if (cp !in Character.MIN_CJK_CODEPOINT..Character.MAX_CJK_CODEPOINT) return null
+    val ch = cp.toChar().toString()
+    return if (Character.isValidBmpCjk(ch)) ch else null
+}
+
 fun CharStatus.displayLabel(): String =
     when (this) {
         CharStatus.PUBLISHED -> "Published"
@@ -133,6 +156,7 @@ data class EditorUiState(
     val history: UndoRedoHistory = UndoRedoHistory(EditorSnapshot(Character.createEmpty("二"))),
     val charStatus: CharStatus = CharStatus.DRAFT,
     val isPersistedDraft: Boolean = false,
+    val drafts: List<DraftEntity> = emptyList(),
     val guides: GuideConfig = GuideConfig(),
     val viewport: CanvasViewport = CanvasViewport(),
     val darkPreviewBackground: Boolean = false,

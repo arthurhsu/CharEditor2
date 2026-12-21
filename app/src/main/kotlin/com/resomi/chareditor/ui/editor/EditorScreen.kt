@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.model.Pt
+import com.resomi.chareditor.ui.browser.OpenCharDialog
 import com.resomi.chareditor.ui.panels.PreviewStrip
 import kotlin.math.roundToInt
 
@@ -63,10 +64,14 @@ fun EditorScreen(
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onTogglePreviewBackground: () -> Unit,
     onToggleRightPanel: (Boolean?) -> Unit,
+    onOpenOrCreateCharacter: (String) -> Boolean,
+    onOpenDraft: (String) -> Unit,
+    onDeleteDraft: (String) -> Unit,
     onMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    var showOpenDialog by rememberSaveable { mutableStateOf(false) }
     var compactPanelOpen by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uiState.message) {
@@ -99,6 +104,7 @@ fun EditorScreen(
                         onUndo = onUndo,
                         onRedo = onRedo,
                         onUpdateGuides = onUpdateGuides,
+                        onOpenChars = { showOpenDialog = true },
                     )
 
                     VerticalDivider()
@@ -141,6 +147,17 @@ fun EditorScreen(
             }
         }
     }
+
+    if (showOpenDialog) {
+        OpenCharDialog(
+            drafts = uiState.drafts,
+            currentCode = uiState.character.code,
+            onOpenOrCreate = onOpenOrCreateCharacter,
+            onOpenDraft = onOpenDraft,
+            onDeleteDraft = onDeleteDraft,
+            onDismiss = { showOpenDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -149,6 +166,7 @@ private fun LeftStudioRail(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
+    onOpenChars: () -> Unit,
 ) {
     var guidesMenuExpanded by remember { mutableStateOf(false) }
 
@@ -205,6 +223,16 @@ private fun LeftStudioRail(
                     onUpdateGuides = onUpdateGuides,
                 )
             }
+        }
+
+        HorizontalDivider()
+
+        OutlinedButton(
+            onClick = onOpenChars,
+            contentPadding = RAIL_BUTTON_PADDING,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Chars", maxLines = 1)
         }
     }
 }

@@ -32,6 +32,9 @@ class MainActivity : ComponentActivity() {
                     onUpdateGuides = editorViewModel::updateGuides,
                     onTogglePreviewBackground = editorViewModel::togglePreviewBackground,
                     onToggleRightPanel = editorViewModel::toggleRightPanel,
+                    onOpenOrCreateCharacter = editorViewModel::openOrCreateCharacter,
+                    onOpenDraft = editorViewModel::openDraft,
+                    onDeleteDraft = editorViewModel::deleteDraft,
                     onMessageShown = editorViewModel::clearMessage,
                 )
             }
