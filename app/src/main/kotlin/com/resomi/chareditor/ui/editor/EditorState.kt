@@ -16,6 +16,7 @@ import com.resomi.chareditor.domain.model.Stroke
 import com.resomi.chareditor.domain.model.deduplicateAdjacent
 import com.resomi.chareditor.ui.browser.BrowserUiState
 import com.resomi.chareditor.ui.browser.PublishUiState
+import com.resomi.chareditor.ui.settings.DriveSyncUiState
 import com.resomi.chareditor.ui.settings.SettingsUiState
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -216,6 +217,7 @@ data class EditorUiState(
     val browser: BrowserUiState = BrowserUiState(),
     val settings: SettingsUiState = SettingsUiState(),
     val publish: PublishUiState = PublishUiState(),
+    val drive: DriveSyncUiState = DriveSyncUiState(),
     val activeTool: EditorTool = EditorTool.DRAW,
     val selectedStrokeIndices: Set<Int> = emptySet(),
     val selectedNodeIndex: Int? = null,

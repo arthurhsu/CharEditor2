@@ -61,6 +61,8 @@ import com.resomi.chareditor.ui.panels.NudgePad
 import com.resomi.chareditor.ui.panels.PreviewStrip
 import com.resomi.chareditor.ui.panels.SimplifyBar
 import com.resomi.chareditor.ui.panels.TagPanel
+import com.resomi.chareditor.ui.settings.DriveConflictDialog
+import com.resomi.chareditor.ui.settings.DriveSyncCallbacks
 import com.resomi.chareditor.ui.settings.SettingsCallbacks
 import com.resomi.chareditor.ui.settings.SettingsDialog
 import kotlin.math.roundToInt
@@ -116,6 +118,7 @@ fun EditorScreen(
     browserCallbacks: BrowserCallbacks = BrowserCallbacks(),
     settingsCallbacks: SettingsCallbacks = SettingsCallbacks(),
     publishQueueCallbacks: PublishQueueCallbacks = PublishQueueCallbacks(),
+    driveSyncCallbacks: DriveSyncCallbacks = DriveSyncCallbacks(),
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val rootFocusRequester = remember { FocusRequester() }
@@ -128,8 +131,13 @@ fun EditorScreen(
     var isBrowserSearchFocused by remember { mutableStateOf(false) }
     var isSpacePanPressed by remember { mutableStateOf(false) }
 
+    val hasConflictDialog = uiState.drive.pendingConflicts.isNotEmpty()
     val suppressTextKeys =
-        showOpenDialog || showSettingsDialog || showPublishQueueDialog || isBrowserSearchFocused
+        showOpenDialog ||
+            showSettingsDialog ||
+            showPublishQueueDialog ||
+            hasConflictDialog ||
+            isBrowserSearchFocused
 
     LaunchedEffect(windowFocused, suppressTextKeys) {
         if (!windowFocused || suppressTextKeys) {
@@ -199,7 +207,12 @@ fun EditorScreen(
                         onOpenChars = { showOpenDialog = true },
                         onToggleReady = publishQueueCallbacks.onToggleCurrentReady,
                         onOpenPublishQueue = { showPublishQueueDialog = true },
-                        onExportJson = onExportJsonClick,
+                        onSyncNow =
+                            if (uiState.drive.isLinked) {
+                                driveSyncCallbacks.onLinkOrSyncDrive
+                            } else {
+                                onExportJsonClick
+                            },
                         onOpenSettings = { showSettingsDialog = true },
                     )
 
@@ -313,8 +326,19 @@ fun EditorScreen(
     if (showSettingsDialog) {
         SettingsDialog(
             settingsState = uiState.settings,
+            driveState = uiState.drive,
             callbacks = settingsCallbacks,
+            driveCallbacks = driveSyncCallbacks,
             onDismiss = { showSettingsDialog = false },
+        )
+    }
+
+    if (hasConflictDialog) {
+        DriveConflictDialog(
+            conflicts = uiState.drive.pendingConflicts,
+            isBusy = uiState.drive.isSyncing,
+            onResolve = driveSyncCallbacks.onResolveConflict,
+            onDismiss = driveSyncCallbacks.onDismissConflicts,
         )
     }
 
@@ -345,7 +369,7 @@ private fun LeftStudioRail(
     onOpenChars: () -> Unit,
     onToggleReady: () -> Unit,
     onOpenPublishQueue: () -> Unit,
-    onExportJson: () -> Unit,
+    onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     var guidesMenuExpanded by remember { mutableStateOf(false) }
@@ -456,11 +480,18 @@ private fun LeftStudioRail(
             )
         }
         OutlinedButton(
-            onClick = onExportJson,
+            onClick = onSyncNow,
+            enabled = !uiState.drive.isSyncing,
             contentPadding = RAIL_BUTTON_PADDING,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Export", maxLines = 1)
+            val syncLabel =
+                when {
+                    uiState.drive.isSyncing -> "Syncing"
+                    uiState.drive.isLinked -> "Sync"
+                    else -> "Export"
+                }
+            Text(syncLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         }
         OutlinedButton(
             onClick = onOpenSettings,

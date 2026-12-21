@@ -6,8 +6,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -15,6 +17,7 @@ import com.resomi.chareditor.ui.browser.BrowserCallbacks
 import com.resomi.chareditor.ui.browser.PublishQueueCallbacks
 import com.resomi.chareditor.ui.editor.EditorScreen
 import com.resomi.chareditor.ui.editor.EditorViewModel
+import com.resomi.chareditor.ui.settings.DriveSyncCallbacks
 import com.resomi.chareditor.ui.settings.SettingsCallbacks
 import com.resomi.chareditor.ui.theme.CharEditorTheme
 import kotlinx.coroutines.CancellationException
@@ -55,6 +58,28 @@ class MainActivity : ComponentActivity() {
                     ) { uri ->
                         if (uri != null) importWordListFromUri(uri)
                     }
+
+                val driveConsentLauncher =
+                    rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.StartIntentSenderForResult(),
+                    ) { result ->
+                        editorViewModel.onDriveConsentActivityResult(
+                            ok = result.resultCode == RESULT_OK,
+                            data = result.data,
+                        )
+                    }
+
+                val pendingConsent = uiState.drive.pendingConsentIntent
+                LaunchedEffect(pendingConsent) {
+                    if (pendingConsent != null) {
+                        editorViewModel.consumeDriveConsentIntent()
+                        runCatching {
+                            driveConsentLauncher.launch(IntentSenderRequest.Builder(pendingConsent).build())
+                        }.onFailure { err ->
+                            editorViewModel.onDriveConsentLaunchFailed(err.message)
+                        }
+                    }
+                }
 
                 EditorScreen(
                     uiState = uiState,
@@ -116,6 +141,13 @@ class MainActivity : ComponentActivity() {
                             onRefreshPrStatus = { editorViewModel.reconcilePrBatches(silentIfIdle = false) },
                             onClearPublishStatus = editorViewModel::clearPublishStatus,
                         ),
+                    driveSyncCallbacks =
+                        DriveSyncCallbacks(
+                            onLinkOrSyncDrive = { editorViewModel.requestDriveSync(interactive = true) },
+                            onUnlinkDrive = editorViewModel::unlinkDrive,
+                            onResolveConflict = editorViewModel::resolveDriveConflict,
+                            onDismissConflicts = editorViewModel::dismissDriveConflicts,
+                        ),
                 )
             }
         }
@@ -123,7 +155,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        editorViewModel.reconcilePrBatches(silentIfIdle = true)
+        editorViewModel.onAppForeground()
     }
 
     override fun onStop() {

@@ -2,6 +2,8 @@ package com.resomi.chareditor.ui.editor
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.resomi.chareditor.data.drive.DriveTokenProvider
+import com.resomi.chareditor.data.drive.DriveTokenResult
 import com.resomi.chareditor.data.github.GitHubPatDiagnosticsClient
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubRawFetchResult
@@ -13,6 +15,9 @@ import com.resomi.chareditor.data.repository.BatchPublishOutcome
 import com.resomi.chareditor.data.repository.BatchPublishRepository
 import com.resomi.chareditor.data.repository.CachedFetchOutcome
 import com.resomi.chareditor.data.repository.CorruptedDraftException
+import com.resomi.chareditor.data.repository.DriveConflictChoice
+import com.resomi.chareditor.data.repository.DriveConflictItem
+import com.resomi.chareditor.data.repository.DriveSyncRepository
 import com.resomi.chareditor.data.repository.GitHubIndexRepository
 import com.resomi.chareditor.data.repository.IndexSyncOutcome
 import com.resomi.chareditor.data.repository.LocalDraftRepository
@@ -51,6 +56,8 @@ class EditorViewModel(
     private val patStore: GitHubPatStore? = null,
     private val patDiagnosticsClient: GitHubPatDiagnosticsClient? = null,
     private val batchPublishRepository: BatchPublishRepository? = null,
+    private val driveSyncRepository: DriveSyncRepository? = null,
+    private val driveTokenProvider: DriveTokenProvider? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val dbMutex = Mutex()
@@ -66,6 +73,9 @@ class EditorViewModel(
     private var patTestJob: Job? = null
     private var publishJob: Job? = null
     private var reconcileJob: Job? = null
+    private var driveSyncJob: Job? = null
+    private var foregroundSyncJob: Job? = null
+    private var pendingConflictAfterConsent: Pair<DriveConflictItem, DriveConflictChoice>? = null
     private var patTestVersion: Long = 0L
     private var navigationVersion: Long = 0L
 
@@ -124,6 +134,13 @@ class EditorViewModel(
             viewModelScope.launch {
                 repo.observeActiveBatches().collect { batches ->
                     _uiState.update { it.copy(publish = it.publish.copy(activeBatches = batches)) }
+                }
+            }
+        }
+        driveSyncRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.drivePrefsFlow.collect { prefs ->
+                    _uiState.update { it.copy(drive = it.drive.copy(isLinked = prefs.linked)) }
                 }
             }
         }
@@ -1112,6 +1129,35 @@ class EditorViewModel(
         }
         viewModelScope.launch {
             dbMutex.withLock {
+                val activePr =
+                    try {
+                        withContext(ioDispatcher) { draftRepository.hasActivePr(normalized) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _uiState.update { it.copy(message = "Delete failed: ${e.message ?: "storage error"}") }
+                        return@withLock
+                    }
+                if (activePr) {
+                    _uiState.update {
+                        it.copy(message = "Cannot delete $normalized while it belongs to an active PR")
+                    }
+                    return@withLock
+                }
+                // Phase 3C: Delete remote Drive stage/ file online prior to clearing local row
+                // so deleted drafts never resurrect on next sync.
+                val remoteErr =
+                    try {
+                        driveSyncRepository?.deleteRemoteStageFileIfLinked(normalized)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        "Remote Drive delete failed: ${e.message ?: "error"}"
+                    }
+                if (remoteErr != null) {
+                    _uiState.update { it.copy(message = remoteErr) }
+                    return@withLock
+                }
                 val deleted =
                     try {
                         withContext(ioDispatcher) { draftRepository.deleteDraft(normalized) }
@@ -1278,7 +1324,16 @@ class EditorViewModel(
         viewModelScope.launch {
             try {
                 val count = withContext(ioDispatcher) { repo.importFromText(rawText) }
-                _uiState.update { it.copy(message = "Imported $count priority characters from word.txt") }
+                val uploaded =
+                    try {
+                        driveSyncRepository?.uploadWordListIfLinked(rawText) == true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                val suffix = if (uploaded) " and synced to Drive" else ""
+                _uiState.update { it.copy(message = "Imported $count priority characters from word.txt$suffix") }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1634,78 +1689,104 @@ class EditorViewModel(
             }
     }
 
+    /**
+     * Serializes foreground PR reconciliation before silent Drive stage sync so PR-merge cleanups
+     * never race with Drive stage listing/pulling.
+     */
+    fun onAppForeground() {
+        if (foregroundSyncJob?.isActive == true) return
+        foregroundSyncJob =
+            viewModelScope.launch {
+                reconcileJob?.join()
+                if (batchPublishRepository != null && publishJob?.isActive != true && reconcileJob?.isActive != true) {
+                    val job =
+                        viewModelScope.launch {
+                            runReconcilePrBatchesLocked(silentIfIdle = true)
+                        }
+                    reconcileJob = job
+                    job.join()
+                }
+                requestDriveSync(interactive = false)
+            }
+    }
+
     fun reconcilePrBatches(silentIfIdle: Boolean = false) {
-        val repo = batchPublishRepository ?: return
+        if (batchPublishRepository == null) return
         if (publishJob?.isActive == true || reconcileJob?.isActive == true) return
         reconcileJob =
             viewModelScope.launch {
-                if (silentIfIdle && !repo.hasPendingReconciliation()) {
-                    return@launch
-                }
-                _uiState.update { it.copy(publish = it.publish.copy(isReconciling = true)) }
-                try {
-                    var clearedNotice: String? = null
-                    val token =
-                        when (val patRes = patStore?.let { patMutex.withLock { withContext(ioDispatcher) { it.readPat() } } }) {
-                            is PatReadResult.Present -> patRes.token
-                            is PatReadResult.ClearedInvalid -> {
-                                clearedNotice = patRes.reason
-                                null
-                            }
-                            PatReadResult.Missing, null -> null
-                        }
-                    val summary = repo.reconcileBatches(token)
-                    val parts = mutableListOf<String>()
-                    if (summary.recoveredCount > 0) parts.add("${summary.recoveredCount} recovered")
-                    if (summary.mergedCount > 0) parts.add("${summary.mergedCount} merged")
-                    if (summary.closedCount > 0) parts.add("${summary.closedCount} closed")
-                    if (summary.cleanedDrafts > 0) parts.add("${summary.cleanedDrafts} published drafts cleaned")
-                    if (summary.preservedReEditedDrafts > 0) {
-                        parts.add("${summary.preservedReEditedDrafts} re-edited drafts preserved")
-                    }
-                    if (summary.pendingRetries > 0) parts.add("${summary.pendingRetries} cleanup retries pending")
+                runReconcilePrBatchesLocked(silentIfIdle = silentIfIdle)
+            }
+    }
 
-                    val hasMeaningfulChanges = parts.isNotEmpty() || clearedNotice != null
-                    if (hasMeaningfulChanges || !silentIfIdle) {
-                        val baseMsg =
-                            when {
-                                summary.errors.isNotEmpty() && parts.isEmpty() ->
-                                    "PR check error: ${summary.errors.first()}"
-                                parts.isNotEmpty() ->
-                                    "PR status: ${parts.joinToString(", ")}"
-                                else ->
-                                    "All tracked PRs are up to date"
-                            }
-                        val msg = if (clearedNotice != null) "$clearedNotice. $baseMsg" else baseMsg
-                        _uiState.update {
-                            it.copy(
-                                publish =
-                                    it.publish.copy(
-                                        statusMessage = msg,
-                                        isStatusError = clearedNotice != null || (summary.errors.isNotEmpty() && parts.isEmpty()),
-                                    ),
-                                message = if (silentIfIdle && hasMeaningfulChanges) msg else it.message,
-                            )
-                        }
+    private suspend fun runReconcilePrBatchesLocked(silentIfIdle: Boolean) {
+        val repo = batchPublishRepository ?: return
+        if (silentIfIdle && !repo.hasPendingReconciliation()) {
+            return
+        }
+        _uiState.update { it.copy(publish = it.publish.copy(isReconciling = true)) }
+        try {
+            var clearedNotice: String? = null
+            val token =
+                when (val patRes = patStore?.let { patMutex.withLock { withContext(ioDispatcher) { it.readPat() } } }) {
+                    is PatReadResult.Present -> patRes.token
+                    is PatReadResult.ClearedInvalid -> {
+                        clearedNotice = patRes.reason
+                        null
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (!silentIfIdle) {
-                        _uiState.update {
-                            it.copy(
-                                publish =
-                                    it.publish.copy(
-                                        statusMessage = "PR status refresh failed: ${e.message ?: "error"}",
-                                        isStatusError = true,
-                                    ),
-                            )
-                        }
+                    PatReadResult.Missing, null -> null
+                }
+            val summary = repo.reconcileBatches(token)
+            val parts = mutableListOf<String>()
+            if (summary.recoveredCount > 0) parts.add("${summary.recoveredCount} recovered")
+            if (summary.mergedCount > 0) parts.add("${summary.mergedCount} merged")
+            if (summary.closedCount > 0) parts.add("${summary.closedCount} closed")
+            if (summary.cleanedDrafts > 0) parts.add("${summary.cleanedDrafts} published drafts cleaned")
+            if (summary.preservedReEditedDrafts > 0) {
+                parts.add("${summary.preservedReEditedDrafts} re-edited drafts preserved")
+            }
+            if (summary.pendingRetries > 0) parts.add("${summary.pendingRetries} cleanup retries pending")
+
+            val hasMeaningfulChanges = parts.isNotEmpty() || clearedNotice != null
+            if (hasMeaningfulChanges || !silentIfIdle) {
+                val baseMsg =
+                    when {
+                        summary.errors.isNotEmpty() && parts.isEmpty() ->
+                            "PR check error: ${summary.errors.first()}"
+                        parts.isNotEmpty() ->
+                            "PR status: ${parts.joinToString(", ")}"
+                        else ->
+                            "All tracked PRs are up to date"
                     }
-                } finally {
-                    _uiState.update { it.copy(publish = it.publish.copy(isReconciling = false)) }
+                val msg = if (clearedNotice != null) "$clearedNotice. $baseMsg" else baseMsg
+                _uiState.update {
+                    it.copy(
+                        publish =
+                            it.publish.copy(
+                                statusMessage = msg,
+                                isStatusError = clearedNotice != null || (summary.errors.isNotEmpty() && parts.isEmpty()),
+                            ),
+                        message = if (silentIfIdle && hasMeaningfulChanges) msg else it.message,
+                    )
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!silentIfIdle) {
+                _uiState.update {
+                    it.copy(
+                        publish =
+                            it.publish.copy(
+                                statusMessage = "PR status refresh failed: ${e.message ?: "error"}",
+                                isStatusError = true,
+                            ),
+                    )
+                }
+            }
+        } finally {
+            _uiState.update { it.copy(publish = it.publish.copy(isReconciling = false)) }
+        }
     }
 
     fun clearPublishStatus() {
@@ -1718,6 +1799,299 @@ class EditorViewModel(
                         lastCreatedPrUrl = null,
                         lastCreatedPrNumber = null,
                     ),
+            )
+        }
+    }
+
+    fun requestDriveSync(interactive: Boolean = true) {
+        val repo = driveSyncRepository ?: return
+        val provider = driveTokenProvider ?: return
+        if (driveSyncJob?.isActive == true || publishJob?.isActive == true || reconcileJob?.isActive == true) return
+        driveSyncJob =
+            viewModelScope.launch {
+                if (!interactive && !repo.isLinked()) {
+                    return@launch
+                }
+                _uiState.update {
+                    it.copy(
+                        drive =
+                            it.drive.copy(
+                                isSyncing = true,
+                                statusMessage = if (interactive) null else it.drive.statusMessage,
+                                isStatusError = false,
+                            ),
+                    )
+                }
+                try {
+                    when (val tokenRes = provider.acquireAccessToken(allowConsentIntent = interactive)) {
+                        is DriveTokenResult.Token -> {
+                            repo.markLinked()
+                            runDriveSyncWithTokenLocked(repo, tokenRes.accessToken, silentIfClean = !interactive)
+                        }
+                        is DriveTokenResult.NeedsConsent -> {
+                            pendingConflictAfterConsent = null
+                            _uiState.update {
+                                it.copy(drive = it.drive.copy(pendingConsentIntent = tokenRes.intentSender))
+                            }
+                        }
+                        is DriveTokenResult.Error -> {
+                            if (interactive) {
+                                _uiState.update {
+                                    it.copy(
+                                        drive =
+                                            it.drive.copy(
+                                                statusMessage = tokenRes.message,
+                                                isStatusError = true,
+                                            ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (interactive) {
+                        _uiState.update {
+                            it.copy(
+                                drive =
+                                    it.drive.copy(
+                                        statusMessage = "Drive sync failed: ${e.message ?: "error"}",
+                                        isStatusError = true,
+                                    ),
+                            )
+                        }
+                    }
+                } finally {
+                    _uiState.update { it.copy(drive = it.drive.copy(isSyncing = false)) }
+                }
+            }
+    }
+
+    fun consumeDriveConsentIntent() {
+        _uiState.update { it.copy(drive = it.drive.copy(pendingConsentIntent = null)) }
+    }
+
+    fun onDriveConsentLaunchFailed(reason: String?) {
+        pendingConflictAfterConsent = null
+        _uiState.update {
+            it.copy(
+                drive =
+                    it.drive.copy(
+                        pendingConsentIntent = null,
+                        statusMessage = "Could not launch Drive authorization: ${reason ?: "unavailable"}",
+                        isStatusError = true,
+                    ),
+            )
+        }
+    }
+
+    fun onDriveConsentActivityResult(
+        ok: Boolean,
+        data: android.content.Intent?,
+    ) {
+        val token = if (ok) driveTokenProvider?.extractTokenFromConsentResult(data) else null
+        onDriveConsentResult(token)
+    }
+
+    fun onDriveConsentResult(accessToken: String?) {
+        val pendingConflict = pendingConflictAfterConsent
+        pendingConflictAfterConsent = null
+        _uiState.update { it.copy(drive = it.drive.copy(pendingConsentIntent = null)) }
+        if (accessToken.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    drive =
+                        it.drive.copy(
+                            statusMessage = "Google Drive authorization cancelled",
+                            isStatusError = true,
+                        ),
+                )
+            }
+            return
+        }
+        val repo = driveSyncRepository ?: return
+        val prevJob = driveSyncJob
+        driveSyncJob =
+            viewModelScope.launch {
+                prevJob?.cancel()
+                prevJob?.join()
+                _uiState.update { it.copy(drive = it.drive.copy(isSyncing = true)) }
+                try {
+                    repo.markLinked()
+                    if (pendingConflict != null) {
+                        applyConflictResolutionLocked(repo, accessToken, pendingConflict.first, pendingConflict.second)
+                    } else {
+                        runDriveSyncWithTokenLocked(repo, accessToken, silentIfClean = false)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(
+                            drive =
+                                it.drive.copy(
+                                    statusMessage = "Drive sync failed: ${e.message ?: "error"}",
+                                    isStatusError = true,
+                                ),
+                        )
+                    }
+                } finally {
+                    _uiState.update { it.copy(drive = it.drive.copy(isSyncing = false)) }
+                }
+            }
+    }
+
+    fun unlinkDrive() {
+        val repo = driveSyncRepository ?: return
+        pendingConflictAfterConsent = null
+        val prevJob = driveSyncJob
+        driveSyncJob = null
+        viewModelScope.launch {
+            prevJob?.cancel()
+            prevJob?.join()
+            repo.unlinkDrive()
+            _uiState.update {
+                it.copy(
+                    drive =
+                        it.drive.copy(
+                            isLinked = false,
+                            isSyncing = false,
+                            pendingConflicts = emptyList(),
+                            pendingConsentIntent = null,
+                            statusMessage = "Google Drive unlinked",
+                            isStatusError = false,
+                        ),
+                )
+            }
+        }
+    }
+
+    fun resolveDriveConflict(
+        conflict: DriveConflictItem,
+        choice: DriveConflictChoice,
+    ) {
+        val repo = driveSyncRepository ?: return
+        val provider = driveTokenProvider ?: return
+        if (driveSyncJob?.isActive == true) return
+        _uiState.update { it.copy(drive = it.drive.copy(isSyncing = true)) }
+        driveSyncJob =
+            viewModelScope.launch {
+                try {
+                    val token =
+                        when (val tok = provider.acquireAccessToken(allowConsentIntent = true)) {
+                            is DriveTokenResult.Token -> tok.accessToken
+                            is DriveTokenResult.NeedsConsent -> {
+                                pendingConflictAfterConsent = conflict to choice
+                                _uiState.update {
+                                    it.copy(drive = it.drive.copy(pendingConsentIntent = tok.intentSender))
+                                }
+                                return@launch
+                            }
+                            is DriveTokenResult.Error -> {
+                                _uiState.update { it.copy(message = tok.message) }
+                                return@launch
+                            }
+                        }
+                    applyConflictResolutionLocked(repo, token, conflict, choice)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(message = "Conflict resolution failed: ${e.message ?: "error"}") }
+                } finally {
+                    _uiState.update { it.copy(drive = it.drive.copy(isSyncing = false)) }
+                }
+            }
+    }
+
+    private suspend fun applyConflictResolutionLocked(
+        repo: DriveSyncRepository,
+        token: String,
+        conflict: DriveConflictItem,
+        choice: DriveConflictChoice,
+    ) {
+        val err = repo.resolveConflict(token, conflict, choice)
+        if (err != null) {
+            _uiState.update { it.copy(message = err) }
+            return
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                drive =
+                    cur.drive.copy(
+                        pendingConflicts = cur.drive.pendingConflicts.filterNot { it.code == conflict.code },
+                    ),
+                message =
+                    if (choice == DriveConflictChoice.KEEP_LOCAL) {
+                        "Kept local version of ${conflict.text} (${conflict.code})"
+                    } else {
+                        "Loaded Drive version of ${conflict.text} (${conflict.code})"
+                    },
+            )
+        }
+        if (choice == DriveConflictChoice.USE_DRIVE && _uiState.value.character.code == conflict.code) {
+            dbMutex.withLock { openDraftLocked(conflict.code) }
+        }
+    }
+
+    fun dismissDriveConflicts() {
+        _uiState.update { it.copy(drive = it.drive.copy(pendingConflicts = emptyList())) }
+    }
+
+    private suspend fun runDriveSyncWithTokenLocked(
+        repo: DriveSyncRepository,
+        accessToken: String,
+        silentIfClean: Boolean,
+    ) {
+        dbMutex.withLock { flushCurrentLocked() }
+        val report = repo.syncStage(accessToken)
+
+        // Refresh the active canvas if sync updated or dropped the currently open clean draft.
+        dbMutex.withLock {
+            val cur = _uiState.value
+            val openCode = cur.character.code
+            val viewingUneditedRemote = cur.charStatus == CharStatus.PUBLISHED && !cur.hasLocalEdits
+            if (!viewingUneditedRemote && !cur.hasLocalEdits && !cur.isTransientEditActive) {
+                when (openCode) {
+                    in report.pulledCodes -> openDraftLocked(openCode)
+                    in report.droppedCodes -> {
+                        switchToCharacter(Character.createEmpty(cur.character.text), isPersisted = false)
+                    }
+                }
+            }
+        }
+
+        val parts = mutableListOf<String>()
+        if (report.pushedCount > 0) parts.add("${report.pushedCount} pushed")
+        if (report.pulledCount > 0) parts.add("${report.pulledCount} pulled")
+        if (report.droppedDeletedCount > 0) parts.add("${report.droppedDeletedCount} removed")
+        if (report.wordListImportedCount != null) parts.add("${report.wordListImportedCount} word.txt")
+        if (report.conflicts.isNotEmpty()) parts.add("${report.conflicts.size} conflict(s)")
+
+        val errMsg = report.errorMessage
+        val hasError = errMsg != null
+        val summary =
+            when {
+                errMsg != null && parts.isEmpty() -> errMsg
+                errMsg != null -> "Drive sync: ${parts.joinToString(", ")} ($errMsg)"
+                parts.isNotEmpty() -> "Drive sync: ${parts.joinToString(", ")}"
+                else -> "Drive stage is up to date"
+            }
+        val showStatus = parts.isNotEmpty() || hasError || !silentIfClean
+        _uiState.update { cur ->
+            cur.copy(
+                drive =
+                    cur.drive.copy(
+                        pendingConflicts = report.conflicts,
+                        statusMessage = if (showStatus) summary else cur.drive.statusMessage,
+                        isStatusError = hasError,
+                    ),
+                message =
+                    if (report.conflicts.isNotEmpty() || !silentIfClean) {
+                        summary
+                    } else {
+                        cur.message
+                    },
             )
         }
     }
