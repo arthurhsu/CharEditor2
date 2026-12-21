@@ -27,8 +27,16 @@ interface DraftDao {
     suspend fun deleteByCode(code: String)
 }
 
+data class CachedCharSha(
+    val code: String,
+    val gitHubBlobSha: String,
+)
+
 @Dao
 interface CachedCharDao {
+    @Query("SELECT code, gitHubBlobSha FROM cached_chars")
+    suspend fun getAllShas(): List<CachedCharSha>
+
     @Query("SELECT COUNT(*) FROM cached_chars WHERE tagsCsv IS NOT NULL")
     fun observeIndexedCount(): Flow<Int>
 
@@ -40,6 +48,9 @@ interface CachedCharDao {
 
     @Upsert
     suspend fun upsertAll(items: List<CachedCharEntity>)
+
+    @Query("DELETE FROM cached_chars WHERE code IN (:codes)")
+    suspend fun deleteByCodes(codes: List<String>)
 }
 
 @Dao

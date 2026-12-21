@@ -4,8 +4,11 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.resomi.chareditor.data.github.GitHubRawClient
+import com.resomi.chareditor.data.github.GitHubTreesClient
 import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
+import com.resomi.chareditor.data.github.OkHttpGitHubTreesClient
 import com.resomi.chareditor.data.local.CharEditorDatabase
+import com.resomi.chareditor.data.repository.GitHubIndexRepository
 import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.data.repository.WordPriorityRepository
 import com.resomi.chareditor.ui.editor.EditorViewModel
@@ -16,10 +19,18 @@ import com.resomi.chareditor.ui.editor.EditorViewModel
 class AppContainer(
     context: Context,
 ) {
+    private val httpClient = OkHttpGitHubRawClient.defaultHttpClient()
     val database: CharEditorDatabase = CharEditorDatabase.build(context.applicationContext)
     val draftRepository: LocalDraftRepository = LocalDraftRepository(database)
     val wordPriorityRepository: WordPriorityRepository = WordPriorityRepository(database)
-    val gitHubRawClient: GitHubRawClient = OkHttpGitHubRawClient()
+    val gitHubRawClient: GitHubRawClient = OkHttpGitHubRawClient(httpClient = httpClient)
+    val gitHubTreesClient: GitHubTreesClient = OkHttpGitHubTreesClient(httpClient = httpClient)
+    val gitHubIndexRepository: GitHubIndexRepository =
+        GitHubIndexRepository(
+            database = database,
+            treesClient = gitHubTreesClient,
+            rawClient = gitHubRawClient,
+        )
 
     fun editorViewModelFactory(): ViewModelProvider.Factory =
         object : ViewModelProvider.Factory {

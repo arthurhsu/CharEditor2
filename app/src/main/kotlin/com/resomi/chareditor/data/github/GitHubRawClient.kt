@@ -104,25 +104,6 @@ class OkHttpGitHubRawClient(
         }
     }
 
-    private fun readBoundedUtf8(
-        input: java.io.InputStream,
-        maxBytes: Int,
-        coroutineContext: kotlin.coroutines.CoroutineContext,
-    ): String {
-        val buffer = ByteArray(8 * 1024)
-        val output = ByteArrayOutputStream()
-        var total = 0
-        while (true) {
-            coroutineContext.ensureActive()
-            val read = input.read(buffer)
-            if (read == -1) break
-            total += read
-            require(total <= maxBytes) { "Response exceeds ${maxBytes / 1024} KB limit" }
-            output.write(buffer, 0, read)
-        }
-        return output.toString(Charsets.UTF_8.name())
-    }
-
     private fun isValidCjkHexCode(code: String): Boolean {
         if (code.length != 4) return false
         val cp = code.toIntOrNull(16) ?: return false
@@ -141,5 +122,24 @@ class OkHttpGitHubRawClient(
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .build()
+
+        internal fun readBoundedUtf8(
+            input: java.io.InputStream,
+            maxBytes: Int,
+            coroutineContext: kotlin.coroutines.CoroutineContext,
+        ): String {
+            val buffer = ByteArray(8 * 1024)
+            val output = ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                coroutineContext.ensureActive()
+                val read = input.read(buffer)
+                if (read == -1) break
+                total += read
+                require(total <= maxBytes) { "Response exceeds ${maxBytes / 1024} KB limit" }
+                output.write(buffer, 0, read)
+            }
+            return output.toString(Charsets.UTF_8.name())
+        }
     }
 }
