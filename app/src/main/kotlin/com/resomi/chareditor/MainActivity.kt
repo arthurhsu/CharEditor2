@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.resomi.chareditor.ui.browser.BrowserCallbacks
+import com.resomi.chareditor.ui.browser.ComponentImportCallbacks
 import com.resomi.chareditor.ui.browser.PublishQueueCallbacks
 import com.resomi.chareditor.ui.editor.EditorScreen
 import com.resomi.chareditor.ui.editor.EditorViewModel
@@ -185,6 +186,13 @@ class MainActivity : ComponentActivity() {
                             onSelectStrokesByLasso = editorViewModel::selectStrokesByLasso,
                             onOptimizeAllStrokes = { editorViewModel.optimizeAllStrokesInGlyph() },
                             onApplyNumericTransform = editorViewModel::applyNumericTransform,
+                        ),
+                    componentImportCallbacks =
+                        ComponentImportCallbacks(
+                            onOpenDialog = editorViewModel::openComponentImportDialog,
+                            onDismissDialog = editorViewModel::dismissComponentImportDialog,
+                            onLoadSourceCharacter = editorViewModel::loadComponentSourceCharacter,
+                            onInsertStrokes = editorViewModel::insertComponentStrokes,
                         ),
                 )
             }

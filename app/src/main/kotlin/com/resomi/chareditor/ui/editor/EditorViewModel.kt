@@ -36,6 +36,7 @@ import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
 import com.resomi.chareditor.domain.model.deduplicateAdjacent
+import com.resomi.chareditor.ui.browser.ComponentImportUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -82,10 +83,12 @@ class EditorViewModel(
     private var driveSyncJob: Job? = null
     private var foregroundSyncJob: Job? = null
     private var underlayLoadJob: Job? = null
+    private var componentLoadJob: Job? = null
     private var pendingConflictAfterConsent: Pair<DriveConflictItem, DriveConflictChoice>? = null
     private var patTestVersion: Long = 0L
     private var navigationVersion: Long = 0L
     private var underlayOpVersion: Long = 0L
+    private var componentLoadVersion: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -2578,6 +2581,222 @@ class EditorViewModel(
                         cur.message
                     },
             )
+        }
+    }
+
+    fun openComponentImportDialog() {
+        _uiState.update { cur ->
+            if (cur.isTransientEditActive) return@update cur
+            cur.copy(componentImport = ComponentImportUiState(isOpen = true))
+        }
+    }
+
+    fun dismissComponentImportDialog() {
+        componentLoadJob?.cancel()
+        componentLoadJob = null
+        componentLoadVersion++
+        _uiState.update { cur ->
+            if (cur.componentImport.isOpen || cur.componentImport.isLoading) {
+                cur.copy(componentImport = ComponentImportUiState())
+            } else {
+                cur
+            }
+        }
+    }
+
+    /**
+     * Loads a source character (from local Room drafts or cached/remote GitHub storage) for the
+     * Component / Radical Import dialog without altering the currently open editor character.
+     */
+    fun loadComponentSourceCharacter(
+        rawInput: String,
+        preferLocalDraft: Boolean = true,
+    ) {
+        componentLoadJob?.cancel()
+        componentLoadJob = null
+        val version = ++componentLoadVersion
+        val parsedChar = parseCjkCharacterInput(rawInput)
+        if (parsedChar == null) {
+            _uiState.update { cur ->
+                if (!cur.componentImport.isOpen) return@update cur
+                cur.copy(
+                    componentImport =
+                        cur.componentImport.copy(
+                            isLoading = false,
+                            errorMessage = "Enter one CJK character or 4-hex code (4000-9FFF)",
+                        ),
+                )
+            }
+            return
+        }
+        val targetCode = Character.codeFor(parsedChar)
+        val openState = _uiState.value
+        if (preferLocalDraft &&
+            openState.character.code == targetCode &&
+            (openState.hasLocalEdits || openState.isPersistedDraft || openState.character.glyphs.any { it.strokes.isNotEmpty() })
+        ) {
+            val liveSnapshot = openState.character
+            _uiState.update { cur ->
+                if (!cur.componentImport.isOpen) return@update cur
+                cur.copy(
+                    componentImport =
+                        cur.componentImport.copy(
+                            isLoading = false,
+                            sourceCharacter = liveSnapshot,
+                            sourceOrigin = "Current Editor",
+                            sourceLoadId = cur.componentImport.sourceLoadId + 1L,
+                            errorMessage = null,
+                        ),
+                )
+            }
+            return
+        }
+
+        _uiState.update { cur ->
+            if (!cur.componentImport.isOpen) return@update cur
+            cur.copy(
+                componentImport =
+                    cur.componentImport.copy(
+                        isLoading = true,
+                        errorMessage = null,
+                    ),
+            )
+        }
+        componentLoadJob =
+            viewModelScope.launch {
+                try {
+                    var loaded: Pair<Character, String>? = null
+                    if (preferLocalDraft) {
+                        val localDraft =
+                            try {
+                                withContext(ioDispatcher) { draftRepository.loadDraft(targetCode) }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                        if (localDraft != null) {
+                            loaded = localDraft to "Local Draft"
+                        }
+                    }
+
+                    var errorMsg: String? = null
+                    if (loaded == null) {
+                        val fetchOutcome =
+                            if (gitHubIndexRepository != null) {
+                                gitHubIndexRepository.fetchAndCacheCharacter(targetCode)
+                            } else {
+                                when (val raw = withContext(ioDispatcher) { gitHubRawClient.fetchCharacterJson(targetCode) }) {
+                                    is GitHubRawFetchResult.Found ->
+                                        try {
+                                            val decoded = CharacterJsonCodec.decode(raw.json)
+                                            if (decoded.code != targetCode) {
+                                                CachedFetchOutcome.Error(
+                                                    "GitHub file mismatch: expected $targetCode, got ${decoded.code}",
+                                                )
+                                            } else {
+                                                CachedFetchOutcome.Success(decoded)
+                                            }
+                                        } catch (e: Exception) {
+                                            CachedFetchOutcome.Error(
+                                                "Invalid GitHub JSON for $targetCode: ${e.message ?: "parse error"}",
+                                            )
+                                        }
+                                    GitHubRawFetchResult.NotFound -> CachedFetchOutcome.NotFound
+                                    is GitHubRawFetchResult.Error -> CachedFetchOutcome.Error(raw.message)
+                                }
+                            }
+                        when (fetchOutcome) {
+                            is CachedFetchOutcome.Success -> loaded = fetchOutcome.character to "GitHub"
+                            CachedFetchOutcome.NotFound -> errorMsg = "$parsedChar ($targetCode) not found"
+                            is CachedFetchOutcome.Error -> errorMsg = fetchOutcome.message
+                        }
+                    }
+
+                    _uiState.update { cur ->
+                        if (componentLoadVersion != version || !cur.componentImport.isOpen) {
+                            cur
+                        } else if (loaded != null) {
+                            cur.copy(
+                                componentImport =
+                                    cur.componentImport.copy(
+                                        isLoading = false,
+                                        sourceCharacter = loaded.first,
+                                        sourceOrigin = loaded.second,
+                                        sourceLoadId = cur.componentImport.sourceLoadId + 1L,
+                                        errorMessage = null,
+                                    ),
+                            )
+                        } else {
+                            cur.copy(
+                                componentImport =
+                                    cur.componentImport.copy(
+                                        isLoading = false,
+                                        errorMessage = errorMsg ?: "Could not load $parsedChar ($targetCode)",
+                                    ),
+                            )
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update { cur ->
+                        if (componentLoadVersion != version || !cur.componentImport.isOpen) {
+                            cur
+                        } else {
+                            cur.copy(
+                                componentImport =
+                                    cur.componentImport.copy(
+                                        isLoading = false,
+                                        errorMessage = "Load failed: ${e.message ?: "error"}",
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+    }
+
+    /**
+     * Appends chosen component/radical [strokesToInsert] into the active glyph (even when non-empty),
+     * switches to Select/Transform mode, and pre-selects the inserted strokes as one Undo snapshot.
+     */
+    fun insertComponentStrokes(strokesToInsert: List<Stroke>) {
+        val sanitized =
+            strokesToInsert.mapNotNull { stroke ->
+                val clamped = stroke.dots.map { it.clamped() }
+                if (clamped.isNotEmpty()) Stroke(clamped) else null
+            }
+        if (sanitized.isEmpty()) return
+
+        componentLoadJob?.cancel()
+        componentLoadJob = null
+        componentLoadVersion++
+
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            if (cur.isTransientEditActive) return@update cur
+            val baseStrokes = cur.activeGlyph.strokes
+            val insertStart = baseStrokes.size
+            val updatedStrokes = baseStrokes + sanitized
+            val insertedSelection = (insertStart until updatedStrokes.size).toSet()
+            val (nextState, built) =
+                cur.withCommittedStrokes(
+                    updatedStrokes = updatedStrokes,
+                    selectedStrokeIndices = insertedSelection,
+                    selectedNodeIndex = null,
+                )
+            nextCharacter = built
+            nextState.copy(
+                activeTool = EditorTool.SELECT,
+                componentImport = ComponentImportUiState(),
+                message = "Inserted ${sanitized.size} stroke(s) — drag to position",
+            )
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
         }
     }
 

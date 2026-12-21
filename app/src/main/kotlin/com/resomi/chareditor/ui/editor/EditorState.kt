@@ -15,6 +15,7 @@ import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
 import com.resomi.chareditor.domain.model.deduplicateAdjacent
 import com.resomi.chareditor.ui.browser.BrowserUiState
+import com.resomi.chareditor.ui.browser.ComponentImportUiState
 import com.resomi.chareditor.ui.browser.PublishUiState
 import com.resomi.chareditor.ui.settings.DriveSyncUiState
 import com.resomi.chareditor.ui.settings.SettingsUiState
@@ -216,6 +217,7 @@ data class EditorUiState(
     val isLoadingRemote: Boolean = false,
     val drafts: List<DraftEntity> = emptyList(),
     val browser: BrowserUiState = BrowserUiState(),
+    val componentImport: ComponentImportUiState = ComponentImportUiState(),
     val settings: SettingsUiState = SettingsUiState(),
     val publish: PublishUiState = PublishUiState(),
     val drive: DriveSyncUiState = DriveSyncUiState(),
