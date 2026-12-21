@@ -10,14 +10,17 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.isSpecified
@@ -51,6 +54,7 @@ fun CalligraphyCanvas(
     activeTool: EditorTool,
     selectedStrokeIndex: Int?,
     selectedNodeIndex: Int?,
+    isNodeDragActive: Boolean,
     guides: GuideConfig,
     viewport: CanvasViewport,
     onUpdateViewport: ((CanvasViewport) -> CanvasViewport) -> Unit,
@@ -84,6 +88,11 @@ fun CalligraphyCanvas(
 
     var stageSizePx by remember { mutableFloatStateOf(0f) }
     var inProgressDots by remember { mutableStateOf<List<Pt>?>(null) }
+    var loupeState by remember { mutableStateOf<MagnifierLoupeState?>(null) }
+
+    LaunchedEffect(isNodeDragActive) {
+        if (!isNodeDragActive) loupeState = null
+    }
 
     val cachedStrokes = remember(strokes) { precomputeStrokeGeometry(strokes) }
     val reusablePath = remember { Path() }
@@ -210,6 +219,7 @@ fun CalligraphyCanvas(
                                     }
                                     if (isNodeDragging) {
                                         isNodeDragging = false
+                                        loupeState = null
                                         latestOnCancelNodeDrag()
                                     }
                                     candidateDragStrokeIdx = -1
@@ -298,6 +308,18 @@ fun CalligraphyCanvas(
                                                     y = (startPt.y + (curExact.y - dragStartCanvasY)).roundToInt(),
                                                 ).clamped()
                                             latestOnPreviewMoveNode(candidateDragStrokeIdx, candidateDragDotIdx, target)
+                                            if (isTouch) {
+                                                loupeState =
+                                                    MagnifierLoupeState(
+                                                        focusPt = target,
+                                                        placeOnRight =
+                                                            shouldPlaceLoupeOnRight(
+                                                                pointerX = active.position.x,
+                                                                stageWidthPx = stageSizePx,
+                                                                currentlyOnRight = loupeState?.placeOnRight,
+                                                            ),
+                                                    )
+                                            }
                                             active.consume()
                                         }
                                     }
@@ -344,6 +366,7 @@ fun CalligraphyCanvas(
                             }
                         } finally {
                             inProgressDots = null
+                            loupeState = null
                             if (isNodeDragging) {
                                 latestOnCancelNodeDrag()
                             }
@@ -380,6 +403,24 @@ fun CalligraphyCanvas(
                     )
                 }
             }
+        }
+
+        val activeLoupe = loupeState
+        if (activeLoupe != null && activeTool == EditorTool.NODES && isNodeDragActive) {
+            MagnifierLoupe(
+                loupeState = activeLoupe,
+                stageSizePx = stageSizePx,
+                viewportZoom = viewport.zoom,
+                strokes = strokes,
+                cachedStrokes = cachedStrokes,
+                selectedStrokeIndex = selectedStrokeIndex,
+                selectedNodeIndex = selectedNodeIndex,
+                guides = guides,
+                modifier =
+                    Modifier
+                        .align(if (activeLoupe.placeOnRight) Alignment.TopEnd else Alignment.TopStart)
+                        .padding(10.dp),
+            )
         }
     }
 }

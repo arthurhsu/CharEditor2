@@ -420,6 +420,7 @@ private fun CenterCanvasStage(
                 activeTool = uiState.activeTool,
                 selectedStrokeIndex = uiState.selectedStrokeIndex,
                 selectedNodeIndex = uiState.selectedNodeIndex,
+                isNodeDragActive = uiState.activeNodeDrag != null,
                 guides = uiState.guides,
                 viewport = uiState.viewport,
                 onUpdateViewport = onUpdateViewport,

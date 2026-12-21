@@ -2,7 +2,9 @@ package com.resomi.chareditor.ui.editor
 
 import com.resomi.chareditor.domain.model.Pt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EditorStateMathTest {
@@ -90,5 +92,34 @@ class EditorStateMathTest {
         assertNull(parseCjkCharacterInput("A000"))
         assertNull(parseCjkCharacterInput("一二"))
         assertNull(parseCjkCharacterInput("ZZZZ"))
+    }
+
+    @Test
+    fun magnifierLoupe_placesWithHysteresisMagnifiesRelativeToStageAndCentersFocusPoint() {
+        // Initial placement uses 50% midpoint.
+        assertTrue(shouldPlaceLoupeOnRight(pointerX = 100f, stageWidthPx = 600f))
+        assertFalse(shouldPlaceLoupeOnRight(pointerX = 450f, stageWidthPx = 600f))
+        assertTrue(shouldPlaceLoupeOnRight(pointerX = Float.NaN, stageWidthPx = 600f))
+
+        // Hysteresis deadband (40%..60%) keeps side stable while aligning along vertical Mi-Zi-Ge axis.
+        assertTrue(shouldPlaceLoupeOnRight(pointerX = 330f, stageWidthPx = 600f, currentlyOnRight = true))
+        assertFalse(shouldPlaceLoupeOnRight(pointerX = 370f, stageWidthPx = 600f, currentlyOnRight = true))
+        assertFalse(shouldPlaceLoupeOnRight(pointerX = 270f, stageWidthPx = 600f, currentlyOnRight = false))
+        assertTrue(shouldPlaceLoupeOnRight(pointerX = 230f, stageWidthPx = 600f, currentlyOnRight = false))
+
+        // Stage-relative magnification truly magnifies (2x over stage) on a 600px tablet stage at 1x and caps cleanly.
+        val mag1x = computeLoupeMagnification(stageSizePx = 600f, loupeSizePx = 128f, viewportZoom = 1f)
+        assertEquals(600f / 128f * 2f, mag1x, 1e-4f)
+        val mag3x = computeLoupeMagnification(stageSizePx = 600f, loupeSizePx = 128f, viewportZoom = 3f)
+        assertEquals(20f, mag3x, 1e-4f)
+        assertEquals(4f, computeLoupeMagnification(stageSizePx = 0f, loupeSizePx = 128f, viewportZoom = 1f), 1e-4f)
+
+        // Asymmetric focus point (100, 400) maps to exact loupe center (64, 64).
+        val (tx, ty) = computeLoupeTranslation(Pt(100, 400), loupeSizePx = 128f, magnification = mag1x)
+        val drawnX = tx + (100f * 128f / 512f) * mag1x
+        val drawnY = ty + (400f * 128f / 512f) * mag1x
+        assertEquals(64f, drawnX, 1e-3f)
+        assertEquals(64f, drawnY, 1e-3f)
+        assertEquals(0f to 0f, computeLoupeTranslation(Pt(100, 400), loupeSizePx = 0f, magnification = mag1x))
     }
 }
