@@ -11,10 +11,12 @@ import com.resomi.chareditor.data.github.GitHubBatchPrClient
 import com.resomi.chareditor.data.github.GitHubPatDiagnosticsClient
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubTreesClient
+import com.resomi.chareditor.data.github.GitHubZipIndexClient
 import com.resomi.chareditor.data.github.OkHttpGitHubBatchPrClient
 import com.resomi.chareditor.data.github.OkHttpGitHubPatDiagnosticsClient
 import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
 import com.resomi.chareditor.data.github.OkHttpGitHubTreesClient
+import com.resomi.chareditor.data.github.OkHttpGitHubZipIndexClient
 import com.resomi.chareditor.data.local.AppPrefsStore
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.local.DataStoreAppPrefsStore
@@ -28,6 +30,7 @@ import com.resomi.chareditor.data.repository.GitHubIndexRepository
 import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.data.repository.WordPriorityRepository
 import com.resomi.chareditor.ui.editor.EditorViewModel
+import java.util.concurrent.TimeUnit
 
 /**
  * Simple manual DI container wired at Application scope (zero reflection/codegen overhead).
@@ -41,6 +44,11 @@ class AppContainer(
     val wordPriorityRepository: WordPriorityRepository = WordPriorityRepository(database)
     val gitHubRawClient: GitHubRawClient = OkHttpGitHubRawClient(httpClient = httpClient)
     val gitHubTreesClient: GitHubTreesClient = OkHttpGitHubTreesClient(httpClient = httpClient)
+    val gitHubZipIndexClient: GitHubZipIndexClient =
+        OkHttpGitHubZipIndexClient(
+            tempDir = context.applicationContext.cacheDir,
+            httpClient = httpClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).build(),
+        )
     val gitHubPatDiagnosticsClient: GitHubPatDiagnosticsClient = OkHttpGitHubPatDiagnosticsClient(httpClient = httpClient)
     val gitHubBatchPrClient: GitHubBatchPrClient = OkHttpGitHubBatchPrClient(httpClient = httpClient)
     val driveRestClient: DriveRestClient = OkHttpDriveRestClient(httpClient = httpClient)
@@ -53,6 +61,7 @@ class AppContainer(
             database = database,
             treesClient = gitHubTreesClient,
             rawClient = gitHubRawClient,
+            zipClient = gitHubZipIndexClient,
         )
     val driveSyncRepository: DriveSyncRepository =
         DriveSyncRepository(

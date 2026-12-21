@@ -61,6 +61,7 @@ fun CharacterBrowserPanel(
     onImportWordListClick: () -> Unit,
     onSearchFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onSyncFullZipIndex: () -> Unit = {},
 ) {
     var activeTab by rememberSaveable { mutableStateOf(BrowserTab.PRIORITY) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -202,9 +203,11 @@ fun CharacterBrowserPanel(
                     indexedCount = browserState.indexedGitHubCount,
                     totalCount = browserState.totalGitHubCount,
                     isSyncingIndex = browserState.isSyncingIndex,
+                    isSyncingFullZip = browserState.isSyncingFullZip,
                     isLoadingRemote = isLoadingRemote,
                     hasTagFilter = selectedTags.isNotEmpty(),
                     onSyncGitHubIndex = onSyncGitHubIndex,
+                    onSyncFullZipIndex = onSyncFullZipIndex,
                     onLoadFromGitHub = { code ->
                         focusManager.clearFocus()
                         onLoadFromGitHub(code)
@@ -428,35 +431,55 @@ private fun GitHubTabContent(
     indexedCount: Int,
     totalCount: Int,
     isSyncingIndex: Boolean,
+    isSyncingFullZip: Boolean,
     isLoadingRemote: Boolean,
     hasTagFilter: Boolean,
     onSyncGitHubIndex: () -> Unit,
+    onSyncFullZipIndex: () -> Unit,
     onLoadFromGitHub: (String) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val isAnySyncRunning = isSyncingIndex || isSyncingFullZip
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Text(
+            text = "Indexed $indexedCount / $totalCount GitHub chars",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = "Indexed $indexedCount / $totalCount GitHub chars",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
             OutlinedButton(
                 onClick = onSyncGitHubIndex,
-                enabled = !isSyncingIndex,
+                enabled = !isAnySyncRunning,
                 contentPadding = COMPACT_BTN_PADDING,
+                modifier = Modifier.weight(1f),
             ) {
-                Text(if (isSyncingIndex) "Syncing..." else "Sync Index", maxLines = 1)
+                Text(
+                    text = if (isSyncingIndex) "Syncing..." else "Sync Index",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedButton(
+                onClick = onSyncFullZipIndex,
+                enabled = !isAnySyncRunning,
+                contentPadding = COMPACT_BTN_PADDING,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = if (isSyncingFullZip) "Indexing ZIP..." else "Full ZIP Sync",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -464,6 +487,8 @@ private fun GitHubTabContent(
             val emptyMsg =
                 when {
                     totalCount == 0 -> "Tap Sync Index to fetch GitHub data/4..9 characters."
+                    hasTagFilter && indexedCount < totalCount ->
+                        "No locally indexed GitHub characters match selected tags. Tap Full ZIP Sync to index all tags."
                     hasTagFilter -> "No locally indexed GitHub characters match selected tags."
                     else -> "No GitHub characters match the current search."
                 }

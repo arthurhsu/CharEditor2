@@ -19,6 +19,7 @@ import com.resomi.chareditor.data.repository.CorruptedDraftException
 import com.resomi.chareditor.data.repository.DriveConflictChoice
 import com.resomi.chareditor.data.repository.DriveConflictItem
 import com.resomi.chareditor.data.repository.DriveSyncRepository
+import com.resomi.chareditor.data.repository.FullZipSyncOutcome
 import com.resomi.chareditor.data.repository.GitHubIndexRepository
 import com.resomi.chareditor.data.repository.IndexSyncOutcome
 import com.resomi.chareditor.data.repository.LocalDraftRepository
@@ -1817,6 +1818,46 @@ class EditorViewModel(
                     _uiState.update { it.copy(message = "GitHub sync failed: ${e.message ?: "error"}") }
                 } finally {
                     _uiState.update { it.copy(browser = it.browser.copy(isSyncingIndex = false)) }
+                }
+            }
+    }
+
+    /**
+     * Downloads the commit-pinned GitHub ZIP archive and populates 100% of local Room `tagsCsv`
+     * and `jsonBody` caches in one pass.
+     */
+    fun syncFullGitHubZipIndex() {
+        val repo = gitHubIndexRepository ?: return
+        if (indexSyncJob?.isActive == true) return
+        _uiState.update { it.copy(browser = it.browser.copy(isSyncingFullZip = true)) }
+        indexSyncJob =
+            viewModelScope.launch {
+                try {
+                    var clearedNotice: String? = null
+                    val token =
+                        when (val patRes = patStore?.let { patMutex.withLock { withContext(ioDispatcher) { it.readPat() } } }) {
+                            is PatReadResult.Present -> patRes.token
+                            is PatReadResult.ClearedInvalid -> {
+                                clearedNotice = patRes.reason
+                                null
+                            }
+                            PatReadResult.Missing, null -> null
+                        }
+                    val syncMsg =
+                        when (val outcome = repo.syncFullLocalTagIndex(authToken = token)) {
+                            is FullZipSyncOutcome.Synced ->
+                                "Indexed ${outcome.indexedCount} / ${outcome.totalCount} GitHub characters from ZIP"
+                            is FullZipSyncOutcome.Error ->
+                                "Full ZIP sync failed: ${outcome.message}"
+                        }
+                    val combined = if (clearedNotice != null) "$clearedNotice. $syncMsg" else syncMsg
+                    _uiState.update { it.copy(message = combined) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(message = "Full ZIP sync failed: ${e.message ?: "error"}") }
+                } finally {
+                    _uiState.update { it.copy(browser = it.browser.copy(isSyncingFullZip = false)) }
                 }
             }
     }

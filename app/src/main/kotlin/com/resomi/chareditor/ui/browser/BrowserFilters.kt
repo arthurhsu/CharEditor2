@@ -18,10 +18,12 @@ data class BrowserUiState(
     val indexedGitHubCount: Int = 0,
     val totalGitHubCount: Int = 0,
     val isSyncingIndex: Boolean = false,
+    val isSyncingFullZip: Boolean = false,
 )
 
 data class BrowserCallbacks(
     val onSyncGitHubIndex: () -> Unit = {},
+    val onSyncFullZipIndex: () -> Unit = {},
     val onImportWordListClick: () -> Unit = {},
 )
 

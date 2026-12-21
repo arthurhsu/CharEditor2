@@ -138,6 +138,7 @@ class MainActivity : ComponentActivity() {
                     browserCallbacks =
                         BrowserCallbacks(
                             onSyncGitHubIndex = editorViewModel::syncGitHubIndex,
+                            onSyncFullZipIndex = editorViewModel::syncFullGitHubZipIndex,
                             onImportWordListClick = { wordListLauncher.launch(arrayOf("text/plain", "*/*")) },
                         ),
                     settingsCallbacks =
