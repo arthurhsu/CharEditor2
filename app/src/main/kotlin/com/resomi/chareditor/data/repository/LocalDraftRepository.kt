@@ -30,6 +30,8 @@ class LocalDraftRepository(
 
     suspend fun getDraftEntity(code: String): DraftEntity? = draftDao.getByCode(code.trim().uppercase())
 
+    suspend fun hasActivePr(code: String): Boolean = prBatchDao.getActiveBatchForCode(code.trim().uppercase()) != null
+
     /**
      * Loads and decodes the stored draft for [code]. Throws [CorruptedDraftException] if stored JSON
      * cannot be decoded or its embedded code mismatches [code].

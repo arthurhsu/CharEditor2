@@ -49,7 +49,9 @@ data class SettingsCallbacks(
 @Composable
 fun SettingsDialog(
     settingsState: SettingsUiState,
+    driveState: DriveSyncUiState,
     callbacks: SettingsCallbacks,
+    driveCallbacks: DriveSyncCallbacks,
     onDismiss: () -> Unit,
 ) {
     // Keep entered PAT strictly in transient memory (never rememberSaveable / SavedInstanceState).
@@ -61,7 +63,7 @@ fun SettingsDialog(
             callbacks.onClearPatDiagnostic()
             onDismiss()
         },
-        title = { Text("GitHub Settings") },
+        title = { Text("GitHub & Drive Settings") },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -177,6 +179,70 @@ fun SettingsDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text =
+                        if (driveState.isLinked) {
+                            "Google Drive Stage Sync: Linked (DRIVE_FILE)"
+                        } else {
+                            "Google Drive Stage Sync: Not linked"
+                        },
+                    style = MaterialTheme.typography.titleSmall,
+                    color =
+                        if (driveState.isLinked) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                )
+                Text(
+                    text =
+                        "Syncs CharEditor/stage/*.json and word.txt across Tablet and Android Desktop " +
+                            "using non-sensitive DRIVE_FILE scope.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        enabled = !driveState.isSyncing,
+                        onClick = driveCallbacks.onLinkOrSyncDrive,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        val label =
+                            when {
+                                driveState.isSyncing -> "Syncing..."
+                                driveState.isLinked -> "Sync Drive Now"
+                                else -> "Link Google Drive"
+                            }
+                        Text(label, maxLines = 1)
+                    }
+                    if (driveState.isLinked) {
+                        OutlinedButton(
+                            enabled = !driveState.isSyncing,
+                            onClick = driveCallbacks.onUnlinkDrive,
+                        ) {
+                            Text("Unlink", maxLines = 1)
+                        }
+                    }
+                }
+                val driveMsg = driveState.statusMessage
+                if (driveMsg != null) {
+                    Text(
+                        text = driveMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color =
+                            if (driveState.isStatusError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                    )
                 }
             }
         },

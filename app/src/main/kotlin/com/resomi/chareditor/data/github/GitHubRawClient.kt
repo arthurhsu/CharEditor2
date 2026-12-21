@@ -8,7 +8,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -127,19 +126,8 @@ class OkHttpGitHubRawClient(
             input: java.io.InputStream,
             maxBytes: Int,
             coroutineContext: kotlin.coroutines.CoroutineContext,
-        ): String {
-            val buffer = ByteArray(8 * 1024)
-            val output = ByteArrayOutputStream()
-            var total = 0
-            while (true) {
-                coroutineContext.ensureActive()
-                val read = input.read(buffer)
-                if (read == -1) break
-                total += read
-                require(total <= maxBytes) { "Response exceeds ${maxBytes / 1024} KB limit" }
-                output.write(buffer, 0, read)
-            }
-            return output.toString(Charsets.UTF_8.name())
-        }
+        ): String =
+            com.resomi.chareditor.data.IoStreamUtil
+                .readBoundedUtf8(input, maxBytes, coroutineContext)
     }
 }

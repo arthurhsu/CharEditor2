@@ -28,6 +28,9 @@ interface DraftDao {
 
     @Query("DELETE FROM drafts WHERE code = :code")
     suspend fun deleteByCode(code: String)
+
+    @Query("UPDATE drafts SET driveFileId = NULL, remoteSha256 = NULL, dirty = 1")
+    suspend fun clearAllDriveSyncMetadata()
 }
 
 data class CachedCharSha(
