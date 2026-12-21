@@ -9,6 +9,13 @@ import com.resomi.chareditor.domain.model.Pt
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+data class GuideConfig(
+    val showMiZiGe: Boolean = true,
+    val showJiuGongGe: Boolean = false,
+    val showConcentricBoxes: Boolean = true,
+    val opacity: Float = 0.35f,
+)
+
 /**
  * Viewport zoom (1x..6x) and stage-normalized pan offset (`panPx = panNorm * stageSizePx`).
  * Storing normalized pan keeps the visible region stable across Android Desktop window resizes.
@@ -116,6 +123,7 @@ private const val LIFT_JITTER_MAX_PX: Double = 4.0
 data class EditorUiState(
     val history: UndoRedoHistory = UndoRedoHistory(EditorSnapshot(Character.createEmpty("二"))),
     val isPersistedDraft: Boolean = false,
+    val guides: GuideConfig = GuideConfig(),
     val viewport: CanvasViewport = CanvasViewport(),
     val message: String? = null,
 ) {

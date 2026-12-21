@@ -111,4 +111,16 @@ class EditorViewModelTest {
             advanceUntilIdle()
             assertNull(repo.loadDraft("4E8C"))
         }
+
+    @Test
+    fun updateGuides_updatesFlagsAndClampsOpacity() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            vm.updateGuides { it.copy(showJiuGongGe = true, opacity = 0.5f) }
+            assertTrue(vm.uiState.value.guides.showJiuGongGe)
+            assertEquals(0.5f, vm.uiState.value.guides.opacity, 1e-5f)
+
+            vm.updateGuides { it.copy(opacity = 2.0f) }
+            assertEquals(1.0f, vm.uiState.value.guides.opacity, 1e-5f)
+        }
 }

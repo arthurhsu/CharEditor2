@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
                     onUpdateViewport = editorViewModel::updateViewport,
                     onResetViewport = editorViewModel::resetViewport,
                     onStrokeCommitted = editorViewModel::commitDrawnStroke,
+                    onUpdateGuides = editorViewModel::updateGuides,
                     onMessageShown = editorViewModel::clearMessage,
                 )
             }
