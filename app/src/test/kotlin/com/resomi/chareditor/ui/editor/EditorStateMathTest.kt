@@ -2,6 +2,7 @@ package com.resomi.chareditor.ui.editor
 
 import com.resomi.chareditor.domain.model.Pt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class EditorStateMathTest {
@@ -65,5 +66,24 @@ class EditorStateMathTest {
         // Mouse input keeps exact final point untouched.
         val mouseSamples = stabilizeTouchSamples(samples, releaseUptimeMillis = 1120L, isTouch = false, zoom = 1f)
         assertEquals(5, mouseSamples.size)
+    }
+
+    @Test
+    fun parseCjkCharacterInput_acceptsSinglePrefixAndRejectsChainedOrOutOfRange() {
+        assertEquals("永", parseCjkCharacterInput("永"))
+        assertEquals("永", parseCjkCharacterInput("  6C38  "))
+        assertEquals("永", parseCjkCharacterInput("6c38"))
+        assertEquals("永", parseCjkCharacterInput("U+6C38"))
+        assertEquals("永", parseCjkCharacterInput("0x6c38"))
+        assertEquals("\u4000", parseCjkCharacterInput("4000"))
+        assertEquals("\u9FFF", parseCjkCharacterInput("9FFF"))
+
+        assertNull(parseCjkCharacterInput(""))
+        assertNull(parseCjkCharacterInput("U+0x6C38"))
+        assertNull(parseCjkCharacterInput("A"))
+        assertNull(parseCjkCharacterInput("3FFF"))
+        assertNull(parseCjkCharacterInput("A000"))
+        assertNull(parseCjkCharacterInput("一二"))
+        assertNull(parseCjkCharacterInput("ZZZZ"))
     }
 }
