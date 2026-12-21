@@ -99,6 +99,7 @@ fun EditorScreen(
     onTogglePreviewBackground: () -> Unit,
     onToggleRightPanel: (Boolean?) -> Unit,
     onOpenOrCreateCharacter: (String) -> Boolean,
+    onLoadFromGitHub: (String) -> Boolean,
     onOpenDraft: (String) -> Unit,
     onDeleteDraft: (String) -> Unit,
     onImportJsonClick: () -> Unit,
@@ -264,7 +265,9 @@ fun EditorScreen(
         OpenCharDialog(
             drafts = uiState.drafts,
             currentCode = uiState.character.code,
+            isLoadingRemote = uiState.isLoadingRemote,
             onOpenOrCreate = onOpenOrCreateCharacter,
+            onLoadFromGitHub = onLoadFromGitHub,
             onOpenDraft = onOpenDraft,
             onDeleteDraft = onDeleteDraft,
             onDismiss = { showOpenDialog = false },

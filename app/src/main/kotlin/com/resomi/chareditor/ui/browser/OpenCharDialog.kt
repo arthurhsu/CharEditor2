@@ -15,6 +15,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,7 +41,9 @@ import com.resomi.chareditor.ui.editor.parseCjkCharacterInput
 fun OpenCharDialog(
     drafts: List<DraftEntity>,
     currentCode: String,
+    isLoadingRemote: Boolean,
     onOpenOrCreate: (String) -> Boolean,
+    onLoadFromGitHub: (String) -> Boolean,
     onOpenDraft: (String) -> Unit,
     onDeleteDraft: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -64,26 +67,38 @@ fun OpenCharDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    label = { Text("CJK char or hex (e.g. 永 / 6C38)") },
+                    singleLine = true,
+                    isError = showError,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { submitInput() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        label = { Text("CJK char or hex (e.g. 永 / 6C38)") },
-                        singleLine = true,
-                        isError = showError,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { submitInput() }),
-                        modifier = Modifier.weight(1f),
-                    )
                     Button(
                         enabled = parsed != null,
                         onClick = ::submitInput,
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Text("Open")
+                        Text("Open Local", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        enabled = parsed != null && !isLoadingRemote,
+                        onClick = {
+                            if (parsed != null && onLoadFromGitHub(input)) {
+                                onDismiss()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (isLoadingRemote) "Loading..." else "GitHub Raw", maxLines = 1)
                     }
                 }
                 if (showError) {

@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.resomi.chareditor.data.github.GitHubRawClient
+import com.resomi.chareditor.data.github.GitHubRawFetchResult
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.local.CleanupStatus
 import com.resomi.chareditor.data.local.DraftEntity
@@ -70,12 +72,24 @@ class EditorViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun createViewModel(): EditorViewModel {
+    private fun createViewModel(
+        gitHubRawClient: GitHubRawClient =
+            object : GitHubRawClient {
+                override suspend fun fetchCharacterJson(
+                    code: String,
+                    ref: String,
+                ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+            },
+    ): EditorViewModel {
         val factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                    EditorViewModel(draftRepository = repo, ioDispatcher = testDispatcher) as T
+                    EditorViewModel(
+                        draftRepository = repo,
+                        gitHubRawClient = gitHubRawClient,
+                        ioDispatcher = testDispatcher,
+                    ) as T
             }
         return ViewModelProvider(viewModelStore, factory)[EditorViewModel::class.java]
     }
@@ -782,5 +796,119 @@ class EditorViewModelTest {
             advanceUntilIdle()
             assertEquals(3, vm.uiState.value.character.glyphs.size)
             assertEquals(0, vm.uiState.value.activeGlyphIndex)
+        }
+
+    @Test
+    fun loadFromGitHub_loadsPublishedCharWithoutCreatingStrayDraftUntilEdited() =
+        runTest(testDispatcher) {
+            val fixture6c38 =
+                requireNotNull(javaClass.classLoader?.getResourceAsStream("fixtures/6C38.json"))
+                    .bufferedReader(Charsets.UTF_8)
+                    .use { it.readText() }
+            val fakeClient =
+                object : GitHubRawClient {
+                    override suspend fun fetchCharacterJson(
+                        code: String,
+                        ref: String,
+                    ): GitHubRawFetchResult =
+                        when (code) {
+                            "6C38" -> GitHubRawFetchResult.Found(fixture6c38)
+                            "4E00" -> GitHubRawFetchResult.NotFound
+                            "4E02" -> GitHubRawFetchResult.Found("{broken")
+                            "4E03" -> GitHubRawFetchResult.Found(fixture6c38) // code mismatch
+                            else -> GitHubRawFetchResult.Error("HTTP 500")
+                        }
+                }
+            val vm = createViewModel(fakeClient)
+            advanceUntilIdle()
+
+            assertFalse(vm.loadFromGitHub("INVALID"))
+            assertTrue(vm.loadFromGitHub("永"))
+            advanceUntilIdle()
+
+            assertEquals("6C38", vm.uiState.value.character.code)
+            assertEquals(CharStatus.PUBLISHED, vm.uiState.value.charStatus)
+            assertFalse(vm.uiState.value.isPersistedDraft)
+            assertFalse(vm.uiState.value.isLoadingRemote)
+
+            // Flushing or switching away without editing does NOT create a stray local draft.
+            vm.flushNow()
+            advanceUntilIdle()
+            assertNull(repo.loadDraft("6C38"))
+
+            // Editing a loaded GitHub character saves it as a local DRAFT with an extra stroke.
+            val upstreamStrokeCount = vm.uiState.value.activeGlyph.strokes.size
+            vm.commitDrawnStroke(listOf(Pt(40, 40), Pt(200, 40)))
+            advanceUntilIdle()
+            assertNotNull(repo.loadDraft("6C38"))
+            assertEquals(CharStatus.DRAFT, vm.uiState.value.charStatus)
+            assertEquals(upstreamStrokeCount + 1, vm.uiState.value.activeGlyph.strokes.size)
+
+            // Loading upstream over an existing local draft shows PUBLISHED without overwriting local draft,
+            // and openDraft("6C38") lets the user return to their edited local draft cleanly.
+            assertTrue(vm.loadFromGitHub("6C38"))
+            advanceUntilIdle()
+            assertEquals(CharStatus.PUBLISHED, vm.uiState.value.charStatus)
+            assertFalse(vm.uiState.value.isPersistedDraft)
+            assertEquals(upstreamStrokeCount, vm.uiState.value.activeGlyph.strokes.size)
+
+            vm.openDraft("6C38")
+            advanceUntilIdle()
+            assertEquals(CharStatus.DRAFT, vm.uiState.value.charStatus)
+            assertTrue(vm.uiState.value.isPersistedDraft)
+            assertEquals(upstreamStrokeCount + 1, vm.uiState.value.activeGlyph.strokes.size)
+
+            // NotFound, invalid JSON, code mismatch, and HTTP Error surface clear messages without crashing.
+            vm.clearMessage()
+            assertTrue(vm.loadFromGitHub("4E00"))
+            advanceUntilIdle()
+            assertTrue(
+                vm.uiState.value.message
+                    ?.contains("not found") == true,
+            )
+
+            vm.clearMessage()
+            assertTrue(vm.loadFromGitHub("4E02"))
+            advanceUntilIdle()
+            assertTrue(
+                vm.uiState.value.message
+                    ?.contains("Invalid GitHub JSON") == true,
+            )
+
+            vm.clearMessage()
+            assertTrue(vm.loadFromGitHub("4E03"))
+            advanceUntilIdle()
+            assertTrue(
+                vm.uiState.value.message
+                    ?.contains("mismatch") == true,
+            )
+
+            vm.clearMessage()
+            assertTrue(vm.loadFromGitHub("4E01"))
+            advanceUntilIdle()
+            assertTrue(
+                vm.uiState.value.message
+                    ?.contains("HTTP 500") == true,
+            )
+
+            // Switching characters cancels an in-flight remote load so a late response cannot overwrite it.
+            val slowGate = kotlinx.coroutines.CompletableDeferred<GitHubRawFetchResult>()
+            viewModelStore.clear()
+            val vm2 =
+                createViewModel(
+                    object : GitHubRawClient {
+                        override suspend fun fetchCharacterJson(
+                            code: String,
+                            ref: String,
+                        ): GitHubRawFetchResult = slowGate.await()
+                    },
+                )
+            advanceUntilIdle()
+            assertTrue(vm2.loadFromGitHub("6C38"))
+            assertTrue(vm2.openOrCreateCharacter("4E00"))
+            slowGate.complete(GitHubRawFetchResult.Found(fixture6c38))
+            advanceUntilIdle()
+            assertEquals("4E00", vm2.uiState.value.character.code)
+            assertFalse(vm2.uiState.value.isLoadingRemote)
         }
 }

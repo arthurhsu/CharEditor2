@@ -3,6 +3,8 @@ package com.resomi.chareditor
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.resomi.chareditor.data.github.GitHubRawClient
+import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.ui.editor.EditorViewModel
@@ -15,6 +17,7 @@ class AppContainer(
 ) {
     val database: CharEditorDatabase = CharEditorDatabase.build(context.applicationContext)
     val draftRepository: LocalDraftRepository = LocalDraftRepository(database)
+    val gitHubRawClient: GitHubRawClient = OkHttpGitHubRawClient()
 
     fun editorViewModelFactory(): ViewModelProvider.Factory =
         object : ViewModelProvider.Factory {
@@ -23,7 +26,10 @@ class AppContainer(
                 require(modelClass.isAssignableFrom(EditorViewModel::class.java)) {
                     "Unknown ViewModel class: ${modelClass.name}"
                 }
-                return EditorViewModel(draftRepository = draftRepository) as T
+                return EditorViewModel(
+                    draftRepository = draftRepository,
+                    gitHubRawClient = gitHubRawClient,
+                ) as T
             }
         }
 }
