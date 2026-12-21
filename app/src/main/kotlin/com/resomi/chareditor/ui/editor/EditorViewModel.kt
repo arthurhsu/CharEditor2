@@ -179,6 +179,12 @@ class EditorViewModel(
         }
     }
 
+    fun toggleShowStrokePoints() {
+        _uiState.update { state ->
+            state.copy(showStrokePoints = !state.showStrokePoints)
+        }
+    }
+
     fun updateUnderlay(transform: (UnderlayConfig) -> UnderlayConfig) {
         _uiState.update { state ->
             val updated = transform(state.underlay).clamped()

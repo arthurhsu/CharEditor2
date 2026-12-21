@@ -348,6 +348,40 @@ fun DrawScope.drawStrokeNodes(
     }
 }
 
+/**
+ * Draws zoom-compensated key control-point markers on all visible strokes when the user enables
+ * the Points overlay toggle. [skipStrokeIndex] avoids double-drawing the active stroke in Nodes mode.
+ */
+fun DrawScope.drawAllStrokeKeyPoints(
+    strokes: List<Stroke>,
+    hiddenStrokeIndices: Set<Int>,
+    selectedStrokeIndices: Set<Int>,
+    viewportZoom: Float,
+    skipStrokeIndex: Int? = null,
+) {
+    val scale = size.minDimension / CanvasSpec.GRID_SIZE.toFloat()
+    if (scale <= 0f) return
+    val zoom = if (viewportZoom.isFinite()) viewportZoom.coerceAtLeast(1f) else 1f
+    val radius = (4.8f * scale / zoom).coerceAtLeast(2.4f / zoom)
+    val borderWidth = (1.8f * scale / zoom).coerceAtLeast(1f / zoom)
+    val borderStyle = ComposeStroke(width = borderWidth)
+
+    // Draw unselected strokes first so selected-stroke key points remain on top at overlaps.
+    for (pass in 0..1) {
+        val drawSelectedPass = pass == 1
+        val ringColor = if (drawSelectedPass) StudioPalette.SelectionAccent else StudioPalette.GuideSealRed
+        for (idx in strokes.indices) {
+            if (idx in hiddenStrokeIndices || idx == skipStrokeIndex) continue
+            if ((idx in selectedStrokeIndices) != drawSelectedPass) continue
+            for (pt in strokes[idx].dots) {
+                val center = Offset(pt.x * scale, pt.y * scale)
+                drawCircle(color = StudioPalette.NodeFill, radius = radius, center = center)
+                drawCircle(color = ringColor, radius = radius, center = center, style = borderStyle)
+            }
+        }
+    }
+}
+
 private fun DrawScope.drawGeometry(
     segments: List<CubicSegment>,
     singlePoint: Pt?,

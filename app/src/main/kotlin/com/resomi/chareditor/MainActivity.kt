@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
                     onDuplicateGlyph = editorViewModel::duplicateActiveGlyph,
                     onDeleteGlyph = editorViewModel::deleteActiveGlyph,
                     onUpdateGuides = editorViewModel::updateGuides,
+                    onToggleShowStrokePoints = editorViewModel::toggleShowStrokePoints,
                     onTogglePreviewBackground = editorViewModel::togglePreviewBackground,
                     onToggleRightPanel = editorViewModel::toggleRightPanel,
                     onOpenOrCreateCharacter = editorViewModel::openOrCreateCharacter,
