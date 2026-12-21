@@ -122,7 +122,7 @@ object BrowserFilters {
         }
     }
 
-    private fun matchesQuery(
+    internal fun matchesQuery(
         code: String,
         text: String,
         normalizedQuery: String,

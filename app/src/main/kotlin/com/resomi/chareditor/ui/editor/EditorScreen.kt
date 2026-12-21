@@ -53,6 +53,8 @@ import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.ui.browser.BrowserCallbacks
 import com.resomi.chareditor.ui.browser.CharacterBrowserPanel
+import com.resomi.chareditor.ui.browser.ComponentImportCallbacks
+import com.resomi.chareditor.ui.browser.ComponentImportDialog
 import com.resomi.chareditor.ui.browser.OpenCharDialog
 import com.resomi.chareditor.ui.browser.PublishQueueCallbacks
 import com.resomi.chareditor.ui.browser.PublishQueueDialog
@@ -125,6 +127,7 @@ fun EditorScreen(
     strokeListCallbacks: StrokeListCallbacks = StrokeListCallbacks(),
     underlayCallbacks: UnderlayCallbacks = UnderlayCallbacks(),
     powerToolsCallbacks: PowerToolsCallbacks = PowerToolsCallbacks(),
+    componentImportCallbacks: ComponentImportCallbacks = ComponentImportCallbacks(),
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val rootFocusRequester = remember { FocusRequester() }
@@ -140,11 +143,13 @@ fun EditorScreen(
 
     val hasConflictDialog = uiState.drive.pendingConflicts.isNotEmpty()
     val numericTransformOpen = showNumericTransformDialog && uiState.selectedStrokeIndices.isNotEmpty()
+    val componentImportOpen = uiState.componentImport.isOpen
     val suppressTextKeys =
         showOpenDialog ||
             showSettingsDialog ||
             showPublishQueueDialog ||
             numericTransformOpen ||
+            componentImportOpen ||
             hasConflictDialog ||
             isBrowserSearchFocused
 
@@ -286,6 +291,7 @@ fun EditorScreen(
                             browserCallbacks = browserCallbacks,
                             strokeListCallbacks = strokeListCallbacks,
                             onBrowserSearchFocusChanged = { isBrowserSearchFocused = it },
+                            onImportComponent = componentImportCallbacks.onOpenDialog,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
                             onCollapse = { onToggleRightPanel(false) },
@@ -323,6 +329,7 @@ fun EditorScreen(
                             browserCallbacks = browserCallbacks,
                             strokeListCallbacks = strokeListCallbacks,
                             onBrowserSearchFocusChanged = { isBrowserSearchFocused = it },
+                            onImportComponent = componentImportCallbacks.onOpenDialog,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
                             onCollapse = { compactPanelOpen = false },
@@ -387,6 +394,16 @@ fun EditorScreen(
             selectedCount = uiState.selectedStrokeIndices.size,
             onApply = powerToolsCallbacks.onApplyNumericTransform,
             onDismiss = { showNumericTransformDialog = false },
+        )
+    }
+
+    if (componentImportOpen) {
+        ComponentImportDialog(
+            state = uiState.componentImport,
+            drafts = uiState.drafts,
+            cachedChars = uiState.browser.cachedChars,
+            darkPreviewBackground = uiState.darkPreviewBackground,
+            callbacks = componentImportCallbacks,
         )
     }
 }
@@ -1003,6 +1020,7 @@ private fun RightStudioPanel(
     browserCallbacks: BrowserCallbacks,
     strokeListCallbacks: StrokeListCallbacks,
     onBrowserSearchFocusChanged: (Boolean) -> Unit,
+    onImportComponent: () -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
     onCollapse: () -> Unit,
@@ -1168,6 +1186,14 @@ private fun RightStudioPanel(
                         )
 
                         HorizontalDivider()
+
+                        OutlinedButton(
+                            onClick = onImportComponent,
+                            enabled = !isTransientPreview,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Import Component / Radical", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
