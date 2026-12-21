@@ -36,26 +36,33 @@ interface DraftDao {
 data class CachedCharSha(
     val code: String,
     val gitHubBlobSha: String,
+    val hasJson: Boolean = true,
+    val assetBlobSha: String? = null,
 )
 
 data class CachedCharSummary(
     val code: String,
     val text: String,
     val tagsCsv: String?,
-)
+    val hasJson: Boolean = true,
+    val assetBlobSha: String? = null,
+) {
+    val hasAssetPng: Boolean
+        get() = !assetBlobSha.isNullOrEmpty()
+}
 
 @Dao
 interface CachedCharDao {
-    @Query("SELECT code, text, tagsCsv FROM cached_chars ORDER BY code ASC")
+    @Query("SELECT code, text, tagsCsv, hasJson, assetBlobSha FROM cached_chars ORDER BY code ASC")
     fun observeSummaries(): Flow<List<CachedCharSummary>>
 
-    @Query("SELECT code, gitHubBlobSha FROM cached_chars")
+    @Query("SELECT code, gitHubBlobSha, hasJson, assetBlobSha FROM cached_chars")
     suspend fun getAllShas(): List<CachedCharSha>
 
-    @Query("SELECT COUNT(*) FROM cached_chars WHERE tagsCsv IS NOT NULL")
+    @Query("SELECT COUNT(*) FROM cached_chars WHERE hasJson = 1 AND tagsCsv IS NOT NULL")
     fun observeIndexedCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM cached_chars")
+    @Query("SELECT COUNT(*) FROM cached_chars WHERE hasJson = 1")
     fun observeTotalCount(): Flow<Int>
 
     @Query("SELECT * FROM cached_chars WHERE code = :code")
@@ -63,6 +70,13 @@ interface CachedCharDao {
 
     @Upsert
     suspend fun upsertAll(items: List<CachedCharEntity>)
+
+    @Query("UPDATE cached_chars SET assetBlobSha = :assetBlobSha, cachedAt = :cachedAt WHERE code = :code")
+    suspend fun updateAssetBlobSha(
+        code: String,
+        assetBlobSha: String?,
+        cachedAt: Long,
+    )
 
     @Query("DELETE FROM cached_chars WHERE code IN (:codes)")
     suspend fun deleteByCodes(codes: List<String>)

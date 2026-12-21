@@ -24,6 +24,7 @@ sealed interface IndexSyncOutcome {
     data class Synced(
         val totalCount: Int,
         val commitSha: String,
+        val assetOnlyCount: Int = 0,
     ) : IndexSyncOutcome
 
     data object NotModified : IndexSyncOutcome
@@ -90,6 +91,14 @@ class GitHubIndexRepository(
 
     fun observeTotalCount(): Flow<Int> = cachedCharDao.observeTotalCount()
 
+    suspend fun getAssetBlobSha(code: String): String? =
+        withContext(ioDispatcher) {
+            val normalized = code.trim().uppercase()
+            cacheStateMutex.withLock {
+                cachedCharDao.getByCode(normalized)?.assetBlobSha
+            }
+        }
+
     suspend fun syncIndex(authToken: String? = null): IndexSyncOutcome =
         withContext(ioDispatcher) {
             syncOpMutex.withLock {
@@ -128,21 +137,24 @@ class GitHubIndexRepository(
                             return@withLock FullZipSyncOutcome.Error("GitHub index changed during ZIP sync; retry")
                         }
                         database.withTransaction {
-                            val shaByCode = cachedCharDao.getAllShas().associate { it.code to it.gitHubBlobSha }
-                            totalCount = shaByCode.size
+                            val shaByCode = cachedCharDao.getAllShas().associateBy { it.code }
+                            totalCount = shaByCode.values.count { it.hasJson }
                             val streamResult =
                                 client.readCharacterBatches(zipFile) { batch ->
                                     val entities =
                                         batch.mapNotNull { entry ->
-                                            val blobSha = shaByCode[entry.code] ?: return@mapNotNull null
+                                            val existingSha = shaByCode[entry.code] ?: return@mapNotNull null
+                                            if (!existingSha.hasJson) return@mapNotNull null
                                             indexedCodes.add(entry.code)
                                             CachedCharEntity(
                                                 code = entry.code,
                                                 text = entry.text,
-                                                gitHubBlobSha = blobSha,
+                                                gitHubBlobSha = existingSha.gitHubBlobSha,
                                                 jsonBody = entry.jsonBody,
                                                 tagsCsv = entry.tagsCsv,
                                                 cachedAt = now,
+                                                hasJson = true,
+                                                assetBlobSha = existingSha.assetBlobSha,
                                             )
                                         }
                                     if (entities.isNotEmpty()) {
@@ -176,16 +188,20 @@ class GitHubIndexRepository(
                 val now = clock()
                 cacheStateMutex.withLock {
                     database.withTransaction {
-                        val existingShaByCode = cachedCharDao.getAllShas().associate { it.code to it.gitHubBlobSha }
+                        val existingByCode = cachedCharDao.getAllShas().associateBy { it.code }
                         val freshCodes = HashSet<String>(result.entries.size)
-                        val changedOrNew =
-                            result.entries.mapNotNull { entry ->
-                                freshCodes.add(entry.code)
-                                val prevSha = existingShaByCode[entry.code]
-                                if (prevSha != null && prevSha == entry.blobSha) {
-                                    // Blob unchanged: leave existing row (jsonBody + tagsCsv) untouched in SQLite.
-                                    null
-                                } else {
+                        val changedOrNew = ArrayList<CachedCharEntity>()
+                        val assetOnlyUpdates = ArrayList<Pair<String, String?>>()
+                        for (entry in result.entries) {
+                            freshCodes.add(entry.code)
+                            val prev = existingByCode[entry.code]
+                            if (prev != null && prev.hasJson == entry.hasJson && prev.gitHubBlobSha == entry.blobSha) {
+                                // JSON blob unchanged: preserve existing jsonBody + tagsCsv and only patch assetBlobSha if needed.
+                                if (prev.assetBlobSha != entry.assetBlobSha) {
+                                    assetOnlyUpdates.add(entry.code to entry.assetBlobSha)
+                                }
+                            } else {
+                                changedOrNew.add(
                                     CachedCharEntity(
                                         code = entry.code,
                                         text = entry.text,
@@ -193,21 +209,33 @@ class GitHubIndexRepository(
                                         jsonBody = null,
                                         tagsCsv = null,
                                         cachedAt = now,
-                                    )
-                                }
+                                        hasJson = entry.hasJson,
+                                        assetBlobSha = entry.assetBlobSha,
+                                    ),
+                                )
                             }
-                        val staleCodes = existingShaByCode.keys.filter { it !in freshCodes }
+                        }
+                        val staleCodes = existingByCode.keys.filter { it !in freshCodes }
                         for (chunk in staleCodes.chunked(DELETE_CHUNK_SIZE)) {
                             cachedCharDao.deleteByCodes(chunk)
                         }
                         if (changedOrNew.isNotEmpty()) {
                             cachedCharDao.upsertAll(changedOrNew)
                         }
+                        for ((code, assetSha) in assetOnlyUpdates) {
+                            cachedCharDao.updateAssetBlobSha(code = code, assetBlobSha = assetSha, cachedAt = now)
+                        }
                     }
                     latestCommitSha = result.commitSha
                     latestRefEtag = result.etag
                 }
-                IndexSyncOutcome.Synced(totalCount = result.entries.size, commitSha = result.commitSha)
+                val jsonCount = result.entries.count { it.hasJson }
+                val assetOnlyCount = result.entries.count { !it.hasJson && !it.assetBlobSha.isNullOrEmpty() }
+                IndexSyncOutcome.Synced(
+                    totalCount = jsonCount,
+                    commitSha = result.commitSha,
+                    assetOnlyCount = assetOnlyCount,
+                )
             }
         }
     }
@@ -227,15 +255,21 @@ class GitHubIndexRepository(
                 cacheStateMutex.withLock {
                     latestCommitSha to cachedCharDao.getByCode(normalized)
                 }
-            if (!forceRefresh && syncedSha != null && existing?.jsonBody != null && existing.gitHubBlobSha.isNotEmpty()) {
-                val cached =
-                    try {
-                        CharacterJsonCodec.decode(existing.jsonBody)
-                    } catch (_: Exception) {
-                        null
+            if (!forceRefresh && syncedSha != null && existing != null) {
+                if (!existing.hasJson) {
+                    // Tree is synced at latestCommitSha and confirms no data/{bucket}/{CODE}.json exists.
+                    return@withContext CachedFetchOutcome.NotFound
+                }
+                if (existing.jsonBody != null && existing.gitHubBlobSha.isNotEmpty()) {
+                    val cached =
+                        try {
+                            CharacterJsonCodec.decode(existing.jsonBody)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    if (cached != null && cached.code == normalized) {
+                        return@withContext CachedFetchOutcome.Success(cached)
                     }
-                if (cached != null && cached.code == normalized) {
-                    return@withContext CachedFetchOutcome.Success(cached)
                 }
             }
 
@@ -286,6 +320,7 @@ class GitHubIndexRepository(
                                     syncedSha != null -> {
                                         if (latestCommitSha == syncedSha &&
                                             currentRow != null &&
+                                            currentRow.hasJson &&
                                             currentRow.gitHubBlobSha == expectedBlobSha
                                         ) {
                                             expectedBlobSha
@@ -306,6 +341,8 @@ class GitHubIndexRepository(
                                             jsonBody = fetched.json,
                                             tagsCsv = tagsCsv,
                                             cachedAt = clock(),
+                                            hasJson = true,
+                                            assetBlobSha = currentRow?.assetBlobSha,
                                         ),
                                     ),
                                 )

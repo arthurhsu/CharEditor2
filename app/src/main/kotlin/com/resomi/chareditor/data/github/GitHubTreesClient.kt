@@ -15,7 +15,9 @@ import java.io.IOException
 data class GitHubTreeCharEntry(
     val code: String,
     val text: String,
-    val blobSha: String,
+    val blobSha: String = "",
+    val hasJson: Boolean = blobSha.isNotEmpty(),
+    val assetBlobSha: String? = null,
 )
 
 sealed interface GitHubTreesFetchResult {
@@ -40,14 +42,17 @@ interface GitHubTreesClient {
 }
 
 /**
- * Two-step non-recursive GitHub Trees API indexer (`master` -> `data` -> `data/4..9`).
- * Verifies `truncated == false` on every tree response and supports `ETag` / `304 Not Modified`.
+ * GitHub Trees API indexer for both `data/{4..9}/{CODE}.json` and scanned handwriting PNGs
+ * `assets/{4..9}/{CODE}.png`. Uses a single recursive tree request (`?recursive=1`) when not
+ * truncated (2 API calls total, 1 on `304 Not Modified`), and automatically falls back to a
+ * non-recursive per-bucket walk (`data/4..9` + `assets/4..9`) if GitHub ever truncates the tree.
  */
 class OkHttpGitHubTreesClient(
     private val httpClient: OkHttpClient = OkHttpGitHubRawClient.defaultHttpClient(),
     private val apiBaseUrl: String = DEFAULT_API_BASE_URL,
     private val owner: String = DEFAULT_OWNER,
     private val repo: String = DEFAULT_REPO,
+    private val maxRecursiveResponseBytes: Int = DEFAULT_MAX_RECURSIVE_RESPONSE_BYTES,
 ) : GitHubTreesClient {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -64,6 +69,7 @@ class OkHttpGitHubTreesClient(
             )
         when (refResponse) {
             is HttpGetResult.NotModified -> return GitHubTreesFetchResult.NotModified
+            is HttpGetResult.TooLarge -> return GitHubTreesFetchResult.Error(refResponse.message)
             is HttpGetResult.Error -> return GitHubTreesFetchResult.Error(refResponse.message)
             is HttpGetResult.Ok -> {
                 val parsedRef =
@@ -77,59 +83,142 @@ class OkHttpGitHubTreesClient(
                     return GitHubTreesFetchResult.Error("Invalid master commit SHA")
                 }
 
-                // Step 1a: Root tree -> locate `data` subtree.
-                val rootTree = fetchTree(base, commitSha, authToken)
-                if (rootTree is TreeStepResult.Error) return GitHubTreesFetchResult.Error(rootTree.message)
-                val dataEntry =
-                    (rootTree as TreeStepResult.Ok).entries.firstOrNull {
-                        it.type == "tree" && it.path == "data"
-                    } ?: return GitHubTreesFetchResult.Updated(commitSha, refResponse.etag, emptyList())
-
-                // Step 1b: `data` tree -> locate buckets `4`..`9`.
-                val dataTree = fetchTree(base, dataEntry.sha, authToken)
-                if (dataTree is TreeStepResult.Error) return GitHubTreesFetchResult.Error(dataTree.message)
-                val bucketEntries =
-                    (dataTree as TreeStepResult.Ok).entries.filter {
-                        it.type == "tree" && it.path.length == 1 && it.path[0] in '4'..'9'
+                // Fast path: single recursive tree fetch covering both `data/` and `assets/`.
+                val recursiveTree = fetchTree(base, commitSha, authToken, recursive = true, allowTruncated = true)
+                val merged: Map<String, Pair<String?, String?>> =
+                    when (recursiveTree) {
+                        is TreeStepResult.Error -> return GitHubTreesFetchResult.Error(recursiveTree.message)
+                        is TreeStepResult.Ok -> parseRecursiveEntries(recursiveTree.entries)
+                        TreeStepResult.Truncated -> {
+                            when (val fallback = fetchNonRecursiveFallback(base, commitSha, authToken)) {
+                                is FallbackResult.Ok -> fallback.merged
+                                is FallbackResult.Error -> return GitHubTreesFetchResult.Error(fallback.message)
+                            }
+                        }
                     }
 
-                // Step 2: Each bucket `data/4`..`data/9` (max 4,096 BMP files each, non-recursive).
-                val allChars = mutableListOf<GitHubTreeCharEntry>()
-                for (bucket in bucketEntries) {
-                    val bucketTree = fetchTree(base, bucket.sha, authToken)
-                    if (bucketTree is TreeStepResult.Error) {
-                        return GitHubTreesFetchResult.Error(bucketTree.message)
-                    }
-                    val prefix = bucket.path[0]
-                    for (item in (bucketTree as TreeStepResult.Ok).entries) {
-                        if (item.type != "blob" || !SHA_REGEX.matches(item.sha)) continue
-                        val code = parseBucketJsonCode(item.path, prefix) ?: continue
-                        val cp = code.toInt(16)
-                        allChars.add(
+                val entries =
+                    merged.entries
+                        .sortedBy { it.key }
+                        .map { (code, shas) ->
+                            val (jsonSha, assetSha) = shas
+                            val cp = code.toInt(16)
                             GitHubTreeCharEntry(
                                 code = code,
                                 text = cp.toChar().toString(),
-                                blobSha = item.sha,
-                            ),
-                        )
-                    }
-                }
+                                blobSha = jsonSha.orEmpty(),
+                                hasJson = jsonSha != null,
+                                assetBlobSha = assetSha,
+                            )
+                        }
                 return GitHubTreesFetchResult.Updated(
                     commitSha = commitSha,
                     etag = refResponse.etag,
-                    entries = allChars.sortedBy { it.code },
+                    entries = entries,
                 )
             }
         }
+    }
+
+    private fun parseRecursiveEntries(entries: List<GitTreeEntryDto>): Map<String, Pair<String?, String?>> {
+        val merged = LinkedHashMap<String, Pair<String?, String?>>()
+        for (item in entries) {
+            if (item.type != "blob" || !SHA_REGEX.matches(item.sha)) continue
+            val jsonCode = parseRecursivePath(item.path, rootDir = "data", ext = ".json")
+            if (jsonCode != null) {
+                val prev = merged[jsonCode]
+                merged[jsonCode] = item.sha to prev?.second
+                continue
+            }
+            val assetCode = parseRecursivePath(item.path, rootDir = "assets", ext = ".png")
+            if (assetCode != null) {
+                val prev = merged[assetCode]
+                merged[assetCode] = prev?.first to item.sha
+            }
+        }
+        return merged
+    }
+
+    private suspend fun fetchNonRecursiveFallback(
+        base: String,
+        commitSha: String,
+        authToken: String?,
+    ): FallbackResult {
+        val rootTree = fetchTree(base, commitSha, authToken)
+        if (rootTree is TreeStepResult.Error) return FallbackResult.Error(rootTree.message)
+        if (rootTree !is TreeStepResult.Ok) return FallbackResult.Error("Root tree truncated")
+
+        val merged = LinkedHashMap<String, Pair<String?, String?>>()
+
+        val dataEntry = rootTree.entries.firstOrNull { it.type == "tree" && it.path == "data" }
+        if (dataEntry != null) {
+            val err =
+                collectBucketFiles(base, dataEntry.sha, ".json", authToken) { code, sha ->
+                    val prev = merged[code]
+                    merged[code] = sha to prev?.second
+                }
+            if (err != null) return FallbackResult.Error(err)
+        }
+
+        val assetsEntry = rootTree.entries.firstOrNull { it.type == "tree" && it.path == "assets" }
+        if (assetsEntry != null) {
+            val err =
+                collectBucketFiles(base, assetsEntry.sha, ".png", authToken) { code, sha ->
+                    val prev = merged[code]
+                    merged[code] = prev?.first to sha
+                }
+            if (err != null) return FallbackResult.Error(err)
+        }
+
+        return FallbackResult.Ok(merged)
+    }
+
+    private suspend fun collectBucketFiles(
+        base: String,
+        parentTreeSha: String,
+        ext: String,
+        authToken: String?,
+        onEntry: (code: String, blobSha: String) -> Unit,
+    ): String? {
+        val parentTree = fetchTree(base, parentTreeSha, authToken)
+        if (parentTree is TreeStepResult.Error) return parentTree.message
+        if (parentTree !is TreeStepResult.Ok) return "GitHub tree response was truncated for $parentTreeSha"
+
+        val bucketEntries =
+            parentTree.entries.filter {
+                it.type == "tree" && it.path.length == 1 && it.path[0] in '4'..'9'
+            }
+        for (bucket in bucketEntries) {
+            val bucketTree = fetchTree(base, bucket.sha, authToken)
+            if (bucketTree is TreeStepResult.Error) return bucketTree.message
+            if (bucketTree !is TreeStepResult.Ok) return "GitHub tree response was truncated for ${bucket.sha}"
+            val prefix = bucket.path[0]
+            for (item in bucketTree.entries) {
+                if (item.type != "blob" || !SHA_REGEX.matches(item.sha)) continue
+                val code = parseBucketFileCode(item.path, prefix, ext) ?: continue
+                onEntry(code, item.sha)
+            }
+        }
+        return null
     }
 
     private suspend fun fetchTree(
         repoBase: String,
         treeSha: String,
         authToken: String?,
+        recursive: Boolean = false,
+        allowTruncated: Boolean = false,
     ): TreeStepResult {
         if (!SHA_REGEX.matches(treeSha)) return TreeStepResult.Error("Invalid tree SHA")
-        val res = executeGet(url = "$repoBase/git/trees/$treeSha", ifNoneMatchEtag = null, authToken = authToken)
+        val suffix = if (recursive) "?recursive=1" else ""
+        val maxBytes = if (recursive) maxRecursiveResponseBytes else MAX_RESPONSE_BYTES
+        val res =
+            executeGet(
+                url = "$repoBase/git/trees/$treeSha$suffix",
+                ifNoneMatchEtag = null,
+                authToken = authToken,
+                maxResponseBytes = maxBytes,
+            )
         return when (res) {
             is HttpGetResult.Ok -> {
                 val dto =
@@ -139,9 +228,21 @@ class OkHttpGitHubTreesClient(
                         return TreeStepResult.Error("Invalid tree payload: ${e.message ?: "parse error"}")
                     }
                 if (dto.truncated) {
-                    return TreeStepResult.Error("GitHub tree response was truncated for $treeSha")
+                    if (allowTruncated) {
+                        TreeStepResult.Truncated
+                    } else {
+                        TreeStepResult.Error("GitHub tree response was truncated for $treeSha")
+                    }
+                } else {
+                    TreeStepResult.Ok(dto.tree)
                 }
-                TreeStepResult.Ok(dto.tree)
+            }
+            is HttpGetResult.TooLarge -> {
+                if (allowTruncated) {
+                    TreeStepResult.Truncated
+                } else {
+                    TreeStepResult.Error(res.message)
+                }
             }
             is HttpGetResult.NotModified -> TreeStepResult.Error("Unexpected 304 on tree $treeSha")
             is HttpGetResult.Error -> TreeStepResult.Error(res.message)
@@ -152,6 +253,7 @@ class OkHttpGitHubTreesClient(
         url: String,
         ifNoneMatchEtag: String?,
         authToken: String?,
+        maxResponseBytes: Int = MAX_RESPONSE_BYTES,
     ): HttpGetResult {
         val ctx = currentCoroutineContext()
         val request =
@@ -189,7 +291,7 @@ class OkHttpGitHubTreesClient(
                 when (response.code) {
                     200 -> {
                         val bodyStream = response.body?.byteStream() ?: return HttpGetResult.Error("Empty response body")
-                        val body = OkHttpGitHubRawClient.readBoundedUtf8(bodyStream, MAX_RESPONSE_BYTES, ctx)
+                        val body = OkHttpGitHubRawClient.readBoundedUtf8(bodyStream, maxResponseBytes, ctx)
                         HttpGetResult.Ok(body = body, etag = response.header("ETag"))
                     }
                     304 -> HttpGetResult.NotModified
@@ -206,7 +308,7 @@ class OkHttpGitHubTreesClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: IllegalArgumentException) {
-            HttpGetResult.Error(e.message ?: "Response too large")
+            HttpGetResult.TooLarge(e.message ?: "Response too large")
         } catch (e: IOException) {
             if (!ctx.isActive || call.isCanceled()) {
                 throw CancellationException("GitHub API request cancelled", e)
@@ -217,15 +319,40 @@ class OkHttpGitHubTreesClient(
         }
     }
 
-    private fun parseBucketJsonCode(
+    private fun parseRecursivePath(
+        path: String,
+        rootDir: String,
+        ext: String,
+    ): String? {
+        val prefix = "$rootDir/"
+        if (!path.startsWith(prefix)) return null
+        val rest = path.substring(prefix.length)
+        if (rest.length < 3 || rest[1] != '/') return null
+        val bucket = rest[0]
+        if (bucket !in '4'..'9') return null
+        return parseBucketFileCode(rest.substring(2), bucket, ext)
+    }
+
+    private fun parseBucketFileCode(
         fileName: String,
         expectedPrefix: Char,
+        ext: String,
     ): String? {
-        if (fileName.length != 9 || !fileName.endsWith(".json")) return null
+        if (fileName.length != 4 + ext.length || !fileName.endsWith(ext)) return null
         val code = fileName.substring(0, 4)
         if (code[0] != expectedPrefix || code.any { it !in '0'..'9' && it !in 'A'..'F' }) return null
         val cp = code.toIntOrNull(16) ?: return null
         return if (cp in Character.MIN_CJK_CODEPOINT..Character.MAX_CJK_CODEPOINT) code else null
+    }
+
+    private sealed interface FallbackResult {
+        data class Ok(
+            val merged: Map<String, Pair<String?, String?>>,
+        ) : FallbackResult
+
+        data class Error(
+            val message: String,
+        ) : FallbackResult
     }
 
     private sealed interface HttpGetResult {
@@ -236,6 +363,10 @@ class OkHttpGitHubTreesClient(
 
         data object NotModified : HttpGetResult
 
+        data class TooLarge(
+            val message: String,
+        ) : HttpGetResult
+
         data class Error(
             val message: String,
         ) : HttpGetResult
@@ -245,6 +376,8 @@ class OkHttpGitHubTreesClient(
         data class Ok(
             val entries: List<GitTreeEntryDto>,
         ) : TreeStepResult
+
+        data object Truncated : TreeStepResult
 
         data class Error(
             val message: String,
@@ -280,6 +413,7 @@ class OkHttpGitHubTreesClient(
         const val DEFAULT_REPO: String = "calligraphy"
         private const val USER_AGENT: String = "CharEditor2/2.0"
         private const val MAX_RESPONSE_BYTES: Int = 4 * 1024 * 1024
+        private const val DEFAULT_MAX_RECURSIVE_RESPONSE_BYTES: Int = 12 * 1024 * 1024
         private val SHA_REGEX = Regex("^[0-9a-fA-F]{7,40}$")
     }
 }

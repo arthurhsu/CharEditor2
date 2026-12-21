@@ -5,6 +5,8 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * Local-first Room database storing drafts, GitHub cache, word.txt priority ranks, and PR batches.
@@ -18,7 +20,7 @@ import androidx.room.TypeConverters
         PrBatchEntity::class,
         PrBatchItemEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)
@@ -34,12 +36,21 @@ abstract class CharEditorDatabase : RoomDatabase() {
     companion object {
         const val DATABASE_NAME: String = "chareditor.db"
 
+        val MIGRATION_1_2: Migration =
+            object : Migration(1, 2) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE cached_chars ADD COLUMN hasJson INTEGER NOT NULL DEFAULT 1")
+                    db.execSQL("ALTER TABLE cached_chars ADD COLUMN assetBlobSha TEXT")
+                }
+            }
+
         fun build(context: Context): CharEditorDatabase =
             Room
                 .databaseBuilder(
                     context.applicationContext,
                     CharEditorDatabase::class.java,
                     DATABASE_NAME,
-                ).build()
+                ).addMigrations(MIGRATION_1_2)
+                .build()
     }
 }

@@ -34,7 +34,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.resomi.chareditor.data.local.CachedCharSummary
 import com.resomi.chareditor.data.local.DraftEntity
-import com.resomi.chareditor.data.local.WordPriorityEntity
 import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.ui.editor.displayLabel
 
@@ -146,23 +145,22 @@ fun CharacterBrowserPanel(
         when (activeTab) {
             BrowserTab.PRIORITY -> {
                 val draftCodes = remember(drafts) { drafts.mapTo(HashSet(drafts.size)) { it.code } }
-                val cachedCodes =
-                    remember(browserState.cachedChars) {
-                        browserState.cachedChars.mapTo(HashSet(browserState.cachedChars.size)) { it.code }
-                    }
                 val prioritySnapshot =
-                    remember(browserState.priorities, draftCodes, cachedCodes, searchQuery) {
+                    remember(browserState.priorities, draftCodes, browserState.cachedChars, searchQuery) {
                         BrowserFilters.computePriorityQueue(
                             priorities = browserState.priorities,
                             draftCodes = draftCodes,
-                            cachedCodes = cachedCodes,
+                            cachedChars = browserState.cachedChars,
                             query = searchQuery,
                         )
                     }
                 PriorityQueueTabContent(
                     snapshot = prioritySnapshot,
+                    hasSyncedIndex = browserState.cachedChars.isNotEmpty(),
+                    isSyncingIndex = browserState.isSyncingIndex,
                     currentCode = currentCode,
                     hasSearchQuery = searchQuery.isNotBlank(),
+                    onSyncGitHubIndex = onSyncGitHubIndex,
                     onImportWordListClick = onImportWordListClick,
                     onOpenOrCreateCharacter = { code ->
                         focusManager.clearFocus()
@@ -202,15 +200,20 @@ fun CharacterBrowserPanel(
                     cachedChars = filteredCached,
                     indexedCount = browserState.indexedGitHubCount,
                     totalCount = browserState.totalGitHubCount,
+                    assetOnlyCount = browserState.assetOnlyGitHubCount,
                     isSyncingIndex = browserState.isSyncingIndex,
                     isSyncingFullZip = browserState.isSyncingFullZip,
                     isLoadingRemote = isLoadingRemote,
                     hasTagFilter = selectedTags.isNotEmpty(),
                     onSyncGitHubIndex = onSyncGitHubIndex,
                     onSyncFullZipIndex = onSyncFullZipIndex,
-                    onLoadFromGitHub = { code ->
+                    onOpenGitHubChar = { row ->
                         focusManager.clearFocus()
-                        onLoadFromGitHub(code)
+                        if (row.hasJson) {
+                            onLoadFromGitHub(row.code)
+                        } else {
+                            onOpenOrCreateCharacter(row.code)
+                        }
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
@@ -248,8 +251,11 @@ private fun BrowserSubTabButton(
 @Composable
 private fun PriorityQueueTabContent(
     snapshot: PriorityQueueSnapshot,
+    hasSyncedIndex: Boolean,
+    isSyncingIndex: Boolean,
     currentCode: String,
     hasSearchQuery: Boolean,
+    onSyncGitHubIndex: () -> Unit,
     onImportWordListClick: () -> Unit,
     onOpenOrCreateCharacter: (String) -> Boolean,
     modifier: Modifier = Modifier,
@@ -259,10 +265,17 @@ private fun PriorityQueueTabContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val statusText =
-            if (snapshot.totalCount == 0) {
-                "No word.txt imported yet"
-            } else {
-                "Progress: ${snapshot.completedCount} / ${snapshot.totalCount} done"
+            when {
+                snapshot.pendingScanCount > 0 && snapshot.totalCount > 0 ->
+                    "${snapshot.pendingScanCount} scanned PNGs to trace · word.txt ${snapshot.completedCount}/${snapshot.totalCount}"
+                snapshot.pendingScanCount > 0 ->
+                    "${snapshot.pendingScanCount} scanned PNGs ready to trace"
+                snapshot.totalCount > 0 ->
+                    "Progress: ${snapshot.completedCount} / ${snapshot.totalCount} done"
+                isSyncingIndex ->
+                    "Syncing scanned PNGs from GitHub..."
+                else ->
+                    "No scanned PNGs or word.txt loaded yet"
             }
         Text(
             text = statusText,
@@ -301,18 +314,34 @@ private fun PriorityQueueTabContent(
         if (snapshot.missing.isEmpty()) {
             val emptyHint =
                 when {
-                    snapshot.totalCount == 0 ->
-                        "Import a UTF-8 word.txt list to see frequency-ordered missing characters."
+                    !hasSyncedIndex && snapshot.totalCount == 0 ->
+                        "Sync GitHub to list scanned PNGs missing JSON, or import a word.txt list."
+                    !hasSearchQuery && snapshot.totalCount > 0 ->
+                        "All ${snapshot.totalCount} priority characters and scanned PNGs are covered."
                     !hasSearchQuery ->
-                        "All ${snapshot.totalCount} priority characters are covered."
+                        "All scanned PNG characters already have JSON or local drafts."
                     else ->
-                        "No missing priority characters match the current search."
+                        "No queued characters match the current search."
                 }
             Text(
                 text = emptyHint,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (!hasSyncedIndex) {
+                OutlinedButton(
+                    onClick = onSyncGitHubIndex,
+                    enabled = !isSyncingIndex,
+                    contentPadding = COMPACT_BTN_PADDING,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (isSyncingIndex) "Syncing GitHub..." else "Sync GitHub Scans",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -332,7 +361,7 @@ private fun PriorityQueueTabContent(
 
 @Composable
 private fun PriorityCharRow(
-    item: WordPriorityEntity,
+    item: PriorityQueueItem,
     isCurrent: Boolean,
     onClick: () -> Unit,
 ) {
@@ -342,16 +371,26 @@ private fun PriorityCharRow(
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
                 .padding(vertical = 6.dp, horizontal = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val rankPrefix = if (item.priorityRank != null) "#${item.priorityRank + 1}  " else ""
         val openMarker = if (isCurrent) " (open)" else ""
         Text(
-            text = "#${item.priorityRank + 1}  ${item.text}  ${item.code}$openMarker",
+            text = "$rankPrefix${item.text}  ${item.code}$openMarker",
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        if (item.hasAssetPng) {
+            Text(
+                text = "PNG",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -430,13 +469,14 @@ private fun GitHubTabContent(
     cachedChars: List<CachedCharSummary>,
     indexedCount: Int,
     totalCount: Int,
+    assetOnlyCount: Int,
     isSyncingIndex: Boolean,
     isSyncingFullZip: Boolean,
     isLoadingRemote: Boolean,
     hasTagFilter: Boolean,
     onSyncGitHubIndex: () -> Unit,
     onSyncFullZipIndex: () -> Unit,
-    onLoadFromGitHub: (String) -> Boolean,
+    onOpenGitHubChar: (CachedCharSummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isAnySyncRunning = isSyncingIndex || isSyncingFullZip
@@ -445,7 +485,12 @@ private fun GitHubTabContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "Indexed $indexedCount / $totalCount GitHub chars",
+            text =
+                if (assetOnlyCount > 0) {
+                    "$assetOnlyCount PNG-only · $indexedCount / $totalCount JSON indexed"
+                } else {
+                    "Indexed $indexedCount / $totalCount GitHub chars"
+                },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -486,7 +531,8 @@ private fun GitHubTabContent(
         if (cachedChars.isEmpty()) {
             val emptyMsg =
                 when {
-                    totalCount == 0 -> "Tap Sync Index to fetch GitHub data/4..9 characters."
+                    totalCount == 0 && assetOnlyCount == 0 ->
+                        "Tap Sync Index to fetch GitHub assets/ and data/ characters."
                     hasTagFilter && indexedCount < totalCount ->
                         "No locally indexed GitHub characters match selected tags. Tap Full ZIP Sync to index all tags."
                     hasTagFilter -> "No locally indexed GitHub characters match selected tags."
@@ -507,9 +553,9 @@ private fun GitHubTabContent(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !isLoadingRemote) { onLoadFromGitHub(row.code) }
+                                .clickable(enabled = !isLoadingRemote) { onOpenGitHubChar(row) }
                                 .padding(vertical = 6.dp, horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -521,6 +567,7 @@ private fun GitHubTabContent(
                             )
                             val tagSubtitle =
                                 when {
+                                    !row.hasJson && row.hasAssetPng -> "Scanned PNG · no JSON yet"
                                     row.tagsCsv == null -> "not yet indexed locally"
                                     row.tagsCsv.isEmpty() -> "indexed · no tags"
                                     else -> row.tagsCsv
@@ -528,9 +575,22 @@ private fun GitHubTabContent(
                             Text(
                                 text = tagSubtitle,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color =
+                                    if (!row.hasJson && row.hasAssetPng) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (row.hasAssetPng) {
+                            Text(
+                                text = "PNG",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
                             )
                         }
                     }

@@ -84,6 +84,10 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                LaunchedEffect(Unit) {
+                    editorViewModel.syncGitHubIndexOnLaunch()
+                }
+
                 val pendingConsent = uiState.drive.pendingConsentIntent
                 LaunchedEffect(pendingConsent) {
                     if (pendingConsent != null) {
@@ -139,7 +143,7 @@ class MainActivity : ComponentActivity() {
                     onMessageShown = editorViewModel::clearMessage,
                     browserCallbacks =
                         BrowserCallbacks(
-                            onSyncGitHubIndex = editorViewModel::syncGitHubIndex,
+                            onSyncGitHubIndex = { editorViewModel.syncGitHubIndex(silent = false) },
                             onSyncFullZipIndex = editorViewModel::syncFullGitHubZipIndex,
                             onImportWordListClick = { wordListLauncher.launch(arrayOf("text/plain", "*/*")) },
                         ),

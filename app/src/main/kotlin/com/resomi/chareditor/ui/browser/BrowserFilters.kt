@@ -17,6 +17,7 @@ data class BrowserUiState(
     val cachedChars: List<CachedCharSummary> = emptyList(),
     val indexedGitHubCount: Int = 0,
     val totalGitHubCount: Int = 0,
+    val assetOnlyGitHubCount: Int = 0,
     val isSyncingIndex: Boolean = false,
     val isSyncingFullZip: Boolean = false,
 )
@@ -27,8 +28,16 @@ data class BrowserCallbacks(
     val onImportWordListClick: () -> Unit = {},
 )
 
+data class PriorityQueueItem(
+    val code: String,
+    val text: String,
+    val priorityRank: Int?,
+    val hasAssetPng: Boolean,
+)
+
 data class PriorityQueueSnapshot(
-    val missing: List<WordPriorityEntity>,
+    val missing: List<PriorityQueueItem>,
+    val pendingScanCount: Int,
     val completedCount: Int,
     val totalCount: Int,
 )
@@ -40,31 +49,90 @@ object BrowserFilters {
     const val DEFAULT_RANDOM_TOP_N: Int = 50
 
     /**
-     * Cross-references frequency-ordered [priorities] against local [draftCodes] and GitHub
-     * [cachedCodes], returning overall completion progress and query-filtered missing entries.
+     * Cross-references scanned handwriting PNGs (`assets/`), frequency-ordered [priorities]
+     * (`word.txt`), local [draftCodes], and published GitHub JSON characters (`hasJson == true`).
+     *
+     * Prioritizes characters that ALREADY have a scanned PNG without JSON data so the artist can
+     * trace them first:
+     * 1. Has scanned PNG, missing JSON/draft, present in `word.txt` (by `priorityRank` ASC)
+     * 2. Has scanned PNG, missing JSON/draft, not in `word.txt` (by Unicode `code` ASC)
+     * 3. No scanned PNG, missing JSON/draft, present in `word.txt` (by `priorityRank` ASC)
      */
     fun computePriorityQueue(
         priorities: List<WordPriorityEntity>,
         draftCodes: Set<String>,
-        cachedCodes: Set<String>,
+        cachedChars: List<CachedCharSummary>,
         query: String = "",
     ): PriorityQueueSnapshot {
-        val completed = HashSet<String>(draftCodes.size + cachedCodes.size)
+        val publishedJsonCodes = HashSet<String>()
+        val pendingScanChars = ArrayList<CachedCharSummary>()
+        val assetPngCodes = HashSet<String>()
+        for (row in cachedChars) {
+            if (row.hasJson) {
+                publishedJsonCodes.add(row.code)
+            }
+            if (row.hasAssetPng) {
+                assetPngCodes.add(row.code)
+                if (!row.hasJson && row.code !in draftCodes) {
+                    pendingScanChars.add(row)
+                }
+            }
+        }
+
+        val completed = HashSet<String>(draftCodes.size + publishedJsonCodes.size)
         completed.addAll(draftCodes)
-        completed.addAll(cachedCodes)
+        completed.addAll(publishedJsonCodes)
 
         var completedCount = 0
-        val missing = ArrayList<WordPriorityEntity>()
         val normQuery = query.trim()
+        val priorityCodes = HashSet<String>(priorities.size)
+        val tier1ScanPriority = ArrayList<PriorityQueueItem>()
+        val tier3PlainPriority = ArrayList<PriorityQueueItem>()
+
         for (item in priorities) {
+            priorityCodes.add(item.code)
             if (item.code in completed) {
                 completedCount++
             } else if (matchesQuery(item.code, item.text, normQuery)) {
-                missing.add(item)
+                val hasScan = item.code in assetPngCodes
+                val queueItem =
+                    PriorityQueueItem(
+                        code = item.code,
+                        text = item.text,
+                        priorityRank = item.priorityRank,
+                        hasAssetPng = hasScan,
+                    )
+                if (hasScan) {
+                    tier1ScanPriority.add(queueItem)
+                } else {
+                    tier3PlainPriority.add(queueItem)
+                }
             }
         }
+
+        val tier2ScanExtra = ArrayList<PriorityQueueItem>()
+        for (scan in pendingScanChars) {
+            if (scan.code !in priorityCodes && matchesQuery(scan.code, scan.text, normQuery)) {
+                tier2ScanExtra.add(
+                    PriorityQueueItem(
+                        code = scan.code,
+                        text = scan.text,
+                        priorityRank = null,
+                        hasAssetPng = true,
+                    ),
+                )
+            }
+        }
+
+        tier2ScanExtra.sortBy { it.code }
+        val missing = ArrayList<PriorityQueueItem>(tier1ScanPriority.size + tier2ScanExtra.size + tier3PlainPriority.size)
+        missing.addAll(tier1ScanPriority)
+        missing.addAll(tier2ScanExtra)
+        missing.addAll(tier3PlainPriority)
+
         return PriorityQueueSnapshot(
             missing = missing,
+            pendingScanCount = pendingScanChars.size,
             completedCount = completedCount,
             totalCount = priorities.size,
         )
@@ -75,11 +143,11 @@ object BrowserFilters {
      * [excludeCode] when alternative candidates exist.
      */
     fun pickRandomFromTopN(
-        missing: List<WordPriorityEntity>,
+        missing: List<PriorityQueueItem>,
         topN: Int = DEFAULT_RANDOM_TOP_N,
         excludeCode: String? = null,
         random: Random = Random.Default,
-    ): WordPriorityEntity? {
+    ): PriorityQueueItem? {
         if (missing.isEmpty()) return null
         val window = missing.take(topN.coerceAtLeast(1))
         val pool =
@@ -107,8 +175,9 @@ object BrowserFilters {
     }
 
     /**
-     * Filters GitHub cached summaries by search [query] and locally indexed [requiredTags].
-     * Unindexed entries (`tagsCsv == null`) are excluded whenever [requiredTags] is non-empty.
+     * Filters GitHub cached summaries by search [query] and locally indexed [requiredTags],
+     * ordering scanned-PNG-only entries (`hasAssetPng && !hasJson`) first so they can be traced
+     * before editing existing JSON characters.
      */
     fun filterCachedChars(
         cached: List<CachedCharSummary>,
@@ -116,10 +185,18 @@ object BrowserFilters {
         requiredTags: Set<GlyphTag> = emptySet(),
     ): List<CachedCharSummary> {
         val normQuery = query.trim()
-        return cached.filter { row ->
-            matchesQuery(row.code, row.text, normQuery) &&
-                matchesTags(row.tagsCsv, requiredTags)
+        val scanOnly = ArrayList<CachedCharSummary>()
+        val published = ArrayList<CachedCharSummary>()
+        for (row in cached) {
+            if (!matchesQuery(row.code, row.text, normQuery)) continue
+            if (!matchesTags(row.tagsCsv, requiredTags)) continue
+            if (!row.hasJson && row.hasAssetPng) {
+                scanOnly.add(row)
+            } else {
+                published.add(row)
+            }
         }
+        return scanOnly + published
     }
 
     internal fun matchesQuery(
