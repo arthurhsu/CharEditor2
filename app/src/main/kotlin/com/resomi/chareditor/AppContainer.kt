@@ -7,6 +7,7 @@ import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.repository.LocalDraftRepository
+import com.resomi.chareditor.data.repository.WordPriorityRepository
 import com.resomi.chareditor.ui.editor.EditorViewModel
 
 /**
@@ -17,6 +18,7 @@ class AppContainer(
 ) {
     val database: CharEditorDatabase = CharEditorDatabase.build(context.applicationContext)
     val draftRepository: LocalDraftRepository = LocalDraftRepository(database)
+    val wordPriorityRepository: WordPriorityRepository = WordPriorityRepository(database)
     val gitHubRawClient: GitHubRawClient = OkHttpGitHubRawClient()
 
     fun editorViewModelFactory(): ViewModelProvider.Factory =
