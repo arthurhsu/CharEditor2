@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
@@ -17,6 +18,7 @@ import com.resomi.chareditor.ui.browser.BrowserCallbacks
 import com.resomi.chareditor.ui.browser.PublishQueueCallbacks
 import com.resomi.chareditor.ui.editor.EditorScreen
 import com.resomi.chareditor.ui.editor.EditorViewModel
+import com.resomi.chareditor.ui.editor.UnderlayCallbacks
 import com.resomi.chareditor.ui.panels.StrokeListCallbacks
 import com.resomi.chareditor.ui.settings.DriveSyncCallbacks
 import com.resomi.chareditor.ui.settings.SettingsCallbacks
@@ -58,6 +60,16 @@ class MainActivity : ComponentActivity() {
                         contract = ActivityResultContracts.OpenDocument(),
                     ) { uri ->
                         if (uri != null) importWordListFromUri(uri)
+                    }
+
+                val appContentResolver = applicationContext.contentResolver
+                val underlayPhotoLauncher =
+                    rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.PickVisualMedia(),
+                    ) { uri ->
+                        if (uri != null) {
+                            editorViewModel.importUnderlayPhoto { appContentResolver.openInputStream(uri) }
+                        }
                     }
 
                 val driveConsentLauncher =
@@ -155,6 +167,16 @@ class MainActivity : ComponentActivity() {
                             onToggleVisibility = editorViewModel::toggleStrokeVisibility,
                             onShowAllStrokes = editorViewModel::showAllStrokes,
                             onMoveStroke = editorViewModel::moveStroke,
+                        ),
+                    underlayCallbacks =
+                        UnderlayCallbacks(
+                            onUpdateUnderlay = editorViewModel::updateUnderlay,
+                            onPickPhotoClick = {
+                                underlayPhotoLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            onClearPhoto = editorViewModel::clearUnderlayPhoto,
                         ),
                 )
             }

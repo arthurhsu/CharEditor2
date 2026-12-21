@@ -11,6 +11,7 @@ import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
 import com.resomi.chareditor.data.github.PatDiagnosticReport
 import com.resomi.chareditor.data.local.GitHubPatStore
 import com.resomi.chareditor.data.local.PatReadResult
+import com.resomi.chareditor.data.local.UnderlayStore
 import com.resomi.chareditor.data.repository.BatchPublishOutcome
 import com.resomi.chareditor.data.repository.BatchPublishRepository
 import com.resomi.chareditor.data.repository.CachedFetchOutcome
@@ -48,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.InputStream
 
 class EditorViewModel(
     private val draftRepository: LocalDraftRepository,
@@ -59,10 +61,12 @@ class EditorViewModel(
     private val batchPublishRepository: BatchPublishRepository? = null,
     private val driveSyncRepository: DriveSyncRepository? = null,
     private val driveTokenProvider: DriveTokenProvider? = null,
+    private val underlayStore: UnderlayStore? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val dbMutex = Mutex()
     private val patMutex = Mutex()
+    private val underlayMutex = Mutex()
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
@@ -76,9 +80,11 @@ class EditorViewModel(
     private var reconcileJob: Job? = null
     private var driveSyncJob: Job? = null
     private var foregroundSyncJob: Job? = null
+    private var underlayLoadJob: Job? = null
     private var pendingConflictAfterConsent: Pair<DriveConflictItem, DriveConflictChoice>? = null
     private var patTestVersion: Long = 0L
     private var navigationVersion: Long = 0L
+    private var underlayOpVersion: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -149,6 +155,7 @@ class EditorViewModel(
             viewModelScope.launch {
                 loadMostRecentDraftIfIdle()
             }
+        refreshUnderlayPhotoFor(_uiState.value.character.code)
     }
 
     private suspend fun loadMostRecentDraftIfIdle() {
@@ -194,6 +201,152 @@ class EditorViewModel(
             val updated = transform(state.guides)
             state.copy(guides = updated.copy(opacity = updated.opacity.coerceIn(0.05f, 1f)))
         }
+    }
+
+    fun updateUnderlay(transform: (UnderlayConfig) -> UnderlayConfig) {
+        _uiState.update { state ->
+            val updated = transform(state.underlay).clamped()
+            val safeMode =
+                if (updated.mode == UnderlayMode.PHOTO && state.underlay.photoPath == null) {
+                    UnderlayMode.NONE
+                } else {
+                    updated.mode
+                }
+            state.copy(
+                underlay =
+                    updated.copy(
+                        mode = safeMode,
+                        photoPath = state.underlay.photoPath,
+                        photoVersion = state.underlay.photoVersion,
+                    ),
+            )
+        }
+    }
+
+    /**
+     * Copies a user-picked reference photo into persistent `filesDir/underlays/{CODE}.img`
+     * scoped to the active character and activates Photo underlay mode.
+     */
+    fun importUnderlayPhoto(openStream: () -> InputStream?) {
+        val store = underlayStore ?: return
+        val targetCode = _uiState.value.character.code
+        val targetText = _uiState.value.character.text
+        val opVersion = ++underlayOpVersion
+        underlayLoadJob?.cancel()
+        viewModelScope.launch {
+            underlayMutex.withLock {
+                val savedFile =
+                    try {
+                        withContext(ioDispatcher) {
+                            val stream =
+                                openStream()
+                                    ?: throw IllegalStateException("Could not open selected image")
+                            stream.use { store.savePhoto(targetCode, it) }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        _uiState.update {
+                            it.copy(message = "Reference photo failed: ${e.message ?: "invalid image"}")
+                        }
+                        return@withLock
+                    }
+                _uiState.update { cur ->
+                    if (underlayOpVersion != opVersion || cur.character.code != targetCode) {
+                        cur
+                    } else {
+                        cur.copy(
+                            underlay =
+                                cur.underlay
+                                    .copy(
+                                        mode = UnderlayMode.PHOTO,
+                                        photoPath = savedFile.absolutePath,
+                                        photoVersion = cur.underlay.photoVersion + 1L,
+                                        scale = UnderlayConfig.DEFAULT_SCALE,
+                                        offsetX = 0f,
+                                        offsetY = 0f,
+                                    ).clamped(),
+                            message = "Loaded reference photo for $targetText ($targetCode)",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearUnderlayPhoto() {
+        val store = underlayStore ?: return
+        val targetCode = _uiState.value.character.code
+        val opVersion = ++underlayOpVersion
+        underlayLoadJob?.cancel()
+        viewModelScope.launch {
+            underlayMutex.withLock {
+                try {
+                    withContext(ioDispatcher) { store.deletePhoto(targetCode) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(message = "Could not clear reference photo: ${e.message ?: "I/O error"}")
+                    }
+                    return@withLock
+                }
+                _uiState.update { cur ->
+                    if (underlayOpVersion != opVersion || cur.character.code != targetCode) {
+                        cur
+                    } else {
+                        cur.copy(
+                            underlay =
+                                cur.underlay.copy(
+                                    mode = if (cur.underlay.mode == UnderlayMode.PHOTO) UnderlayMode.NONE else cur.underlay.mode,
+                                    photoPath = null,
+                                    photoVersion = cur.underlay.photoVersion + 1L,
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshUnderlayPhotoFor(code: String) {
+        val store = underlayStore ?: return
+        val opVersion = ++underlayOpVersion
+        underlayLoadJob?.cancel()
+        underlayLoadJob =
+            viewModelScope.launch {
+                underlayMutex.withLock {
+                    if (underlayOpVersion != opVersion) return@withLock
+                    val file =
+                        try {
+                            withContext(ioDispatcher) { store.photoFileFor(code) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    _uiState.update { cur ->
+                        if (underlayOpVersion != opVersion || cur.character.code != code) {
+                            cur
+                        } else {
+                            val nextMode =
+                                if (file == null && cur.underlay.mode == UnderlayMode.PHOTO) {
+                                    UnderlayMode.NONE
+                                } else {
+                                    cur.underlay.mode
+                                }
+                            cur.copy(
+                                underlay =
+                                    cur.underlay.copy(
+                                        mode = nextMode,
+                                        photoPath = file?.absolutePath,
+                                        photoVersion = cur.underlay.photoVersion + 1L,
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
     }
 
     fun togglePreviewBackground() {
@@ -2327,9 +2480,19 @@ class EditorViewModel(
                 simplifyTolerance = StrokeSimplifier.DEFAULT_TOLERANCE,
                 lastSimplifyError = 0.0,
                 simplifyPreview = null,
+                underlay =
+                    cur.underlay.copy(
+                        mode = if (cur.underlay.mode == UnderlayMode.PHOTO) UnderlayMode.NONE else cur.underlay.mode,
+                        scale = UnderlayConfig.DEFAULT_SCALE,
+                        offsetX = 0f,
+                        offsetY = 0f,
+                        photoPath = null,
+                        photoVersion = cur.underlay.photoVersion + 1L,
+                    ),
                 viewport = CanvasViewport(),
             )
         }
+        refreshUnderlayPhotoFor(character.code)
     }
 
     private fun EditorUiState.withCommittedStrokes(
