@@ -3,7 +3,9 @@ package com.resomi.chareditor.data.github
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -63,5 +65,23 @@ class GitHubRawClientTest {
             assertTrue(invalid is GitHubRawFetchResult.Error)
             val badRef = client.fetchCharacterJson("4E8C", ref = "../evil")
             assertTrue(badRef is GitHubRawFetchResult.Error)
+        }
+
+    @Test
+    fun fetchAssetPng_returnsBytesAndHandles404AndValidation() =
+        runTest {
+            val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(pngBytes)))
+
+            val result = client.fetchAssetPng("4e39", ref = "abc1234")
+            assertTrue(result is GitHubAssetFetchResult.Found)
+            assertArrayEquals(pngBytes, (result as GitHubAssetFetchResult.Found).bytes)
+            assertEquals("/abc1234/assets/4/4E39.png", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setResponseCode(404))
+            assertEquals(GitHubAssetFetchResult.NotFound, client.fetchAssetPng("4E8C"))
+
+            assertTrue(client.fetchAssetPng("ZZZZ") is GitHubAssetFetchResult.Error)
+            assertTrue(client.fetchAssetPng("4E39", ref = "../evil") is GitHubAssetFetchResult.Error)
         }
 }

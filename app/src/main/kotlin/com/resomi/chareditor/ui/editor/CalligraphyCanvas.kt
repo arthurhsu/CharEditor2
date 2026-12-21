@@ -82,7 +82,6 @@ fun CalligraphyCanvas(
     onCancelNodeDrag: () -> Unit,
     onInsertNodeOnCurve: (Int, Int, Pt) -> Unit,
     modifier: Modifier = Modifier,
-    characterText: String = "",
     underlay: UnderlayConfig = UnderlayConfig(),
     showStrokePoints: Boolean = false,
     hiddenStrokeIndices: Set<Int> = emptySet(),
@@ -148,17 +147,15 @@ fun CalligraphyCanvas(
             singleVisibleNodeStrokeDots?.let { StrokeSimplifier.findSafestPointToPrune(it)?.dotIndex }
         }
     val reusablePath = remember { Path() }
-    val reusableUnderlayPaint = remember { createUnderlayFontPaint() }
-    val reusableUnderlayMetrics = remember { android.graphics.Paint.FontMetrics() }
     val underlayPhotoBitmap by produceState<ImageBitmap?>(
         initialValue = null,
-        key1 = underlay.mode,
+        key1 = underlay.enabled,
         key2 = underlay.photoPath,
         key3 = underlay.photoVersion,
     ) {
         value = null
         val path = underlay.photoPath
-        if (underlay.mode == UnderlayMode.PHOTO && !path.isNullOrBlank()) {
+        if (underlay.enabled && !path.isNullOrBlank()) {
             value =
                 withContext(Dispatchers.IO) {
                     runCatching {
@@ -616,11 +613,8 @@ fun CalligraphyCanvas(
                     },
         ) {
             drawReferenceUnderlay(
-                characterText = characterText,
                 underlay = underlay,
                 photoBitmap = underlayPhotoBitmap,
-                reusableFontPaint = reusableUnderlayPaint,
-                reusableFontMetrics = reusableUnderlayMetrics,
             )
             drawCalligraphyGuides(guides = guides, guideColor = StudioPalette.GuideSealRed)
             if (cachedGhost != null) {

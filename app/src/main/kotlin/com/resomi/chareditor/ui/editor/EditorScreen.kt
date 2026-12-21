@@ -695,38 +695,39 @@ private fun UnderlayControlsMenuContent(
     onDismiss: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.width(256.dp).padding(12.dp),
+        modifier = Modifier.width(264.dp).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("Reference Underlay ($characterText)", style = MaterialTheme.typography.titleSmall)
+        Text("Scanned Underlay ($characterText)", style = MaterialTheme.typography.titleSmall)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             PanelTabButton(
                 label = "Off",
-                selected = underlay.mode == UnderlayMode.NONE,
-                onClick = { callbacks.onUpdateUnderlay { it.copy(mode = UnderlayMode.NONE) } },
+                selected = !underlay.enabled,
+                onClick = { callbacks.onUpdateUnderlay { it.copy(enabled = false) } },
                 modifier = Modifier.weight(1f),
             )
             PanelTabButton(
-                label = "Font",
-                selected = underlay.mode == UnderlayMode.SYSTEM_FONT,
-                onClick = { callbacks.onUpdateUnderlay { it.copy(mode = UnderlayMode.SYSTEM_FONT) } },
+                label = "Show",
+                selected = underlay.enabled,
+                onClick = { callbacks.onUpdateUnderlay { it.copy(enabled = true) } },
                 modifier = Modifier.weight(1f),
             )
-            PanelTabButton(
-                label = "Photo",
-                selected = underlay.mode == UnderlayMode.PHOTO,
-                onClick = {
-                    if (underlay.photoPath != null) {
-                        callbacks.onUpdateUnderlay { it.copy(mode = UnderlayMode.PHOTO) }
-                    } else {
-                        onDismiss()
-                        callbacks.onPickPhotoClick()
-                    }
-                },
-                modifier = Modifier.weight(1f),
+        }
+
+        if (underlay.isLoadingScan) {
+            Text(
+                text = "Loading scanned PNG from GitHub...",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (underlay.photoPath == null) {
+            Text(
+                text = "No reference image loaded for $characterText.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
@@ -734,6 +735,20 @@ private fun UnderlayControlsMenuContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            OutlinedButton(
+                onClick = callbacks.onReloadScanClick,
+                enabled = !underlay.isLoadingScan,
+                contentPadding = RAIL_BUTTON_PADDING,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = "Reload Scan",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             OutlinedButton(
                 onClick = {
                     onDismiss()
@@ -743,22 +758,12 @@ private fun UnderlayControlsMenuContent(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = if (underlay.photoPath != null) "Replace Photo" else "Pick Photo",
+                    text = if (underlay.photoPath != null) "Pick Local" else "Pick Photo",
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-            if (underlay.photoPath != null) {
-                TextButton(
-                    onClick = callbacks.onClearPhoto,
-                    contentPadding = RAIL_BUTTON_PADDING,
-                ) {
-                    Text(
-                        text = "Clear",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
             }
         }
 
@@ -803,19 +808,56 @@ private fun UnderlayControlsMenuContent(
                 valueRange = -UnderlayConfig.MAX_OFFSET..UnderlayConfig.MAX_OFFSET,
             )
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = callbacks.onClearPhoto,
+                    contentPadding = RAIL_BUTTON_PADDING,
+                ) {
+                    Text(
+                        text = "Clear",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        callbacks.onUpdateUnderlay {
+                            it.copy(
+                                scale = UnderlayConfig.DEFAULT_SCALE,
+                                offsetX = 0f,
+                                offsetY = 0f,
+                            )
+                        }
+                    },
+                    contentPadding = RAIL_BUTTON_PADDING,
+                ) {
+                    Text(
+                        text = "Reset Position",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        } else if (underlay.photoPath != null) {
             TextButton(
-                onClick = {
-                    callbacks.onUpdateUnderlay {
-                        it.copy(
-                            scale = UnderlayConfig.DEFAULT_SCALE,
-                            offsetX = 0f,
-                            offsetY = 0f,
-                        )
-                    }
-                },
+                onClick = callbacks.onClearPhoto,
+                contentPadding = RAIL_BUTTON_PADDING,
                 modifier = Modifier.align(Alignment.End),
             ) {
-                Text("Reset Position", style = MaterialTheme.typography.labelSmall)
+                Text(
+                    text = "Clear",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }
@@ -1002,7 +1044,6 @@ private fun CenterCanvasStage(
                 onCommitNodeDrag = onCommitNodeDrag,
                 onCancelNodeDrag = onCancelNodeDrag,
                 onInsertNodeOnCurve = onInsertNodeOnCurve,
-                characterText = uiState.character.text,
                 underlay = uiState.underlay,
                 showStrokePoints = uiState.showStrokePoints,
                 hiddenStrokeIndices = uiState.hiddenStrokeIndices,

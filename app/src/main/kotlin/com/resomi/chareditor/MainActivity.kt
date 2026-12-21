@@ -175,6 +175,7 @@ class MainActivity : ComponentActivity() {
                     underlayCallbacks =
                         UnderlayCallbacks(
                             onUpdateUnderlay = editorViewModel::updateUnderlay,
+                            onReloadScanClick = editorViewModel::reloadUnderlayScan,
                             onPickPhotoClick = {
                                 underlayPhotoLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),

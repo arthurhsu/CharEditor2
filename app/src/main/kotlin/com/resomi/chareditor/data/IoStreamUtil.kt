@@ -10,22 +10,28 @@ import kotlin.coroutines.CoroutineContext
  * and respect cooperative coroutine cancellation.
  */
 object IoStreamUtil {
-    fun readBoundedUtf8(
+    fun readBoundedBytes(
         input: InputStream,
         maxBytes: Int,
         coroutineContext: CoroutineContext? = null,
-    ): String {
+    ): ByteArray {
         val buffer = ByteArray(8 * 1024)
         val output = ByteArrayOutputStream()
-        var total = 0
+        var total = 0L
         while (true) {
             coroutineContext?.ensureActive()
             val read = input.read(buffer)
             if (read == -1) break
             total += read
-            require(total <= maxBytes) { "Response exceeds ${maxBytes / 1024} KB limit" }
+            require(total <= maxBytes.toLong()) { "Response exceeds ${maxBytes / 1024} KB limit" }
             output.write(buffer, 0, read)
         }
-        return output.toString(Charsets.UTF_8.name())
+        return output.toByteArray()
     }
+
+    fun readBoundedUtf8(
+        input: InputStream,
+        maxBytes: Int,
+        coroutineContext: CoroutineContext? = null,
+    ): String = readBoundedBytes(input, maxBytes, coroutineContext).toString(Charsets.UTF_8)
 }
