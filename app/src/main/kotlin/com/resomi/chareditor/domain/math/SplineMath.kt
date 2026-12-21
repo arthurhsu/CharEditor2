@@ -70,6 +70,23 @@ object SplineMath {
                 "${formatNumber(seg.x2)} ${formatNumber(seg.y2)}"
         }
 
+    fun evaluateCubic(
+        seg: CubicSegment,
+        t: Double,
+    ): PointD {
+        val u = 1.0 - t
+        val uu = u * u
+        val tt = t * t
+        val b0 = uu * u
+        val b1 = 3.0 * uu * t
+        val b2 = 3.0 * u * tt
+        val b3 = tt * t
+        return PointD(
+            x = b0 * seg.x1 + b1 * seg.cx1 + b2 * seg.cx2 + b3 * seg.x2,
+            y = b0 * seg.y1 + b1 * seg.cy1 + b2 * seg.cy2 + b3 * seg.y2,
+        )
+    }
+
     /**
      * Locale-independent compact `#.##` formatter normalizing values in (-0.005, 0.005) to `"0"`.
      */
