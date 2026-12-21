@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.ui.browser.OpenCharDialog
+import com.resomi.chareditor.ui.panels.GlyphVariantBar
 import com.resomi.chareditor.ui.panels.NudgePad
 import com.resomi.chareditor.ui.panels.PreviewStrip
 import com.resomi.chareditor.ui.panels.SimplifyBar
@@ -85,6 +86,10 @@ fun EditorScreen(
     onPruneSafestPoint: () -> Unit,
     onNudgeSelection: (Int, Int) -> Unit,
     onToggleGlyphTag: (GlyphTag) -> Unit,
+    onSelectGlyph: (Int) -> Unit,
+    onAddGlyph: () -> Unit,
+    onDuplicateGlyph: () -> Unit,
+    onDeleteGlyph: () -> Unit,
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onTogglePreviewBackground: () -> Unit,
     onToggleRightPanel: (Boolean?) -> Unit,
@@ -169,6 +174,10 @@ fun EditorScreen(
                             onPruneSafestPoint = onPruneSafestPoint,
                             onNudgeSelection = onNudgeSelection,
                             onToggleGlyphTag = onToggleGlyphTag,
+                            onSelectGlyph = onSelectGlyph,
+                            onAddGlyph = onAddGlyph,
+                            onDuplicateGlyph = onDuplicateGlyph,
+                            onDeleteGlyph = onDeleteGlyph,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -192,6 +201,10 @@ fun EditorScreen(
                             onPruneSafestPoint = onPruneSafestPoint,
                             onNudgeSelection = onNudgeSelection,
                             onToggleGlyphTag = onToggleGlyphTag,
+                            onSelectGlyph = onSelectGlyph,
+                            onAddGlyph = onAddGlyph,
+                            onDuplicateGlyph = onDuplicateGlyph,
+                            onDeleteGlyph = onDeleteGlyph,
                             onToggleBackground = onTogglePreviewBackground,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -578,6 +591,10 @@ private fun RightStudioPanel(
     onPruneSafestPoint: () -> Unit,
     onNudgeSelection: (Int, Int) -> Unit,
     onToggleGlyphTag: (GlyphTag) -> Unit,
+    onSelectGlyph: (Int) -> Unit,
+    onAddGlyph: () -> Unit,
+    onDuplicateGlyph: () -> Unit,
+    onDeleteGlyph: () -> Unit,
     onToggleBackground: () -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
@@ -617,6 +634,19 @@ private fun RightStudioPanel(
 
             HorizontalDivider()
 
+            val isTransientPreview = uiState.isTransientEditActive
+            GlyphVariantBar(
+                glyphs = uiState.character.glyphs,
+                activeGlyphIndex = uiState.activeGlyphIndex,
+                enabled = !isTransientPreview,
+                onSelectGlyph = onSelectGlyph,
+                onAddGlyph = onAddGlyph,
+                onDuplicateGlyph = onDuplicateGlyph,
+                onDeleteGlyph = onDeleteGlyph,
+            )
+
+            HorizontalDivider()
+
             PreviewStrip(
                 strokes = uiState.displayStrokes,
                 darkBackground = uiState.darkPreviewBackground,
@@ -625,7 +655,6 @@ private fun RightStudioPanel(
 
             HorizontalDivider()
 
-            val isTransientPreview = uiState.isTransientEditActive
             val selectedStroke = uiState.selectedStroke
             val selectedCount = uiState.selectedStrokeIndices.size
             if (selectedStroke != null) {

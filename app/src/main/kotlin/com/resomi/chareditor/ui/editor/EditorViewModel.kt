@@ -10,6 +10,7 @@ import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.math.TransformMath
 import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.Character
+import com.resomi.chareditor.domain.model.Glyph
 import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
@@ -131,6 +132,112 @@ class EditorViewModel(
                 activeNodeDrag = null,
                 activeTransform = null,
                 liveDragStrokes = null,
+                simplifyPreview = null,
+            )
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
+    fun selectGlyph(index: Int) {
+        _uiState.update { cur ->
+            if (index !in cur.character.glyphs.indices || index == cur.activeGlyphIndex) return@update cur
+            cur.copy(
+                history = cur.history.withActiveGlyphIndex(index),
+                selectedStrokeIndices = emptySet(),
+                selectedNodeIndex = null,
+                activeNodeDrag = null,
+                activeTransform = null,
+                liveDragStrokes = null,
+                activeStrokeRawDots = null,
+                simplifyTolerance = 0.0,
+                lastSimplifyError = 0.0,
+                simplifyPreview = null,
+            )
+        }
+    }
+
+    fun addGlyph() {
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val updatedGlyphs = cur.character.glyphs + Glyph()
+            val nextIdx = updatedGlyphs.lastIndex
+            val built = cur.character.copy(glyphs = updatedGlyphs)
+            nextCharacter = built
+            cur.copy(
+                history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = nextIdx)),
+                selectedStrokeIndices = emptySet(),
+                selectedNodeIndex = null,
+                activeNodeDrag = null,
+                activeTransform = null,
+                liveDragStrokes = null,
+                activeStrokeRawDots = null,
+                simplifyTolerance = 0.0,
+                lastSimplifyError = 0.0,
+                simplifyPreview = null,
+            )
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
+    fun duplicateActiveGlyph() {
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val source = cur.activeGlyph
+            val copy = Glyph(tags = source.tags.toList(), strokes = source.strokes.toList())
+            val updatedGlyphs = cur.character.glyphs + copy
+            val nextIdx = updatedGlyphs.lastIndex
+            val built = cur.character.copy(glyphs = updatedGlyphs)
+            nextCharacter = built
+            cur.copy(
+                history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = nextIdx)),
+                selectedStrokeIndices = emptySet(),
+                selectedNodeIndex = null,
+                activeNodeDrag = null,
+                activeTransform = null,
+                liveDragStrokes = null,
+                activeStrokeRawDots = null,
+                simplifyTolerance = 0.0,
+                lastSimplifyError = 0.0,
+                simplifyPreview = null,
+            )
+        }
+        nextCharacter?.let {
+            markUserInteracted()
+            persistCharacterAsync(it)
+        }
+    }
+
+    fun deleteActiveGlyph() {
+        var nextCharacter: Character? = null
+        _uiState.update { cur ->
+            nextCharacter = null
+            val glyphs = cur.character.glyphs
+            if (glyphs.size <= 1) {
+                return@update cur.copy(message = "Cannot delete the last remaining glyph")
+            }
+            val removeIdx = cur.activeGlyphIndex
+            val updatedGlyphs = glyphs.filterIndexed { idx, _ -> idx != removeIdx }
+            val nextIdx = removeIdx.coerceAtMost(updatedGlyphs.lastIndex)
+            val built = cur.character.copy(glyphs = updatedGlyphs)
+            nextCharacter = built
+            cur.copy(
+                history = cur.history.push(EditorSnapshot(built, activeGlyphIndex = nextIdx)),
+                selectedStrokeIndices = emptySet(),
+                selectedNodeIndex = null,
+                activeNodeDrag = null,
+                activeTransform = null,
+                liveDragStrokes = null,
+                activeStrokeRawDots = null,
+                simplifyTolerance = 0.0,
+                lastSimplifyError = 0.0,
                 simplifyPreview = null,
             )
         }
@@ -712,9 +819,15 @@ class EditorViewModel(
         _uiState.update { cur ->
             target = null
             if (!cur.canUndo) return@update cur
+            val prevGlyphIdx = cur.activeGlyphIndex
             val nextHistory = cur.history.undo()
             target = nextHistory.current.character
-            cur.copy(history = nextHistory).sanitizeSelection()
+            val switchedGlyph = nextHistory.current.activeGlyphIndex != prevGlyphIdx
+            cur
+                .copy(
+                    history = nextHistory,
+                    selectedStrokeIndices = if (switchedGlyph) emptySet() else cur.selectedStrokeIndices,
+                ).sanitizeSelection()
         }
         target?.let(::persistCharacterAsync)
     }
@@ -725,9 +838,15 @@ class EditorViewModel(
         _uiState.update { cur ->
             target = null
             if (!cur.canRedo) return@update cur
+            val prevGlyphIdx = cur.activeGlyphIndex
             val nextHistory = cur.history.redo()
             target = nextHistory.current.character
-            cur.copy(history = nextHistory).sanitizeSelection()
+            val switchedGlyph = nextHistory.current.activeGlyphIndex != prevGlyphIdx
+            cur
+                .copy(
+                    history = nextHistory,
+                    selectedStrokeIndices = if (switchedGlyph) emptySet() else cur.selectedStrokeIndices,
+                ).sanitizeSelection()
         }
         target?.let(::persistCharacterAsync)
     }

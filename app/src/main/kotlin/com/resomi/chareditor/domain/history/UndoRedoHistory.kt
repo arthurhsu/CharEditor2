@@ -79,6 +79,23 @@ class UndoRedoHistory private constructor(
             maxSnapshots = maxSnapshots,
         )
 
+    /**
+     * Switches [EditorSnapshot.activeGlyphIndex] on the current snapshot without pushing an Undo entry
+     * or clearing the redo stack (pure viewport/tab navigation).
+     */
+    fun withActiveGlyphIndex(index: Int): UndoRedoHistory {
+        require(index in current.character.glyphs.indices) {
+            "activeGlyphIndex $index out of bounds for ${current.character.glyphs.size} glyphs"
+        }
+        if (index == current.activeGlyphIndex) return this
+        return UndoRedoHistory(
+            current = current.copy(activeGlyphIndex = index),
+            undoStack = undoStack,
+            redoStack = redoStack,
+            maxSnapshots = maxSnapshots,
+        )
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is UndoRedoHistory) return false
