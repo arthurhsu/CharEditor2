@@ -1208,6 +1208,7 @@ private fun RightStudioPanel(
                         onOpenDraft = onOpenDraft,
                         onDeleteDraft = onDeleteDraft,
                         onSyncGitHubIndex = browserCallbacks.onSyncGitHubIndex,
+                        onSyncFullZipIndex = browserCallbacks.onSyncFullZipIndex,
                         onImportWordListClick = browserCallbacks.onImportWordListClick,
                         onSearchFocusChanged = onBrowserSearchFocusChanged,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
