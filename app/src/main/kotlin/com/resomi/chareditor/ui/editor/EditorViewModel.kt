@@ -2,9 +2,13 @@ package com.resomi.chareditor.ui.editor
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.resomi.chareditor.data.github.GitHubPatDiagnosticsClient
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubRawFetchResult
 import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
+import com.resomi.chareditor.data.github.PatDiagnosticReport
+import com.resomi.chareditor.data.local.GitHubPatStore
+import com.resomi.chareditor.data.local.PatReadResult
 import com.resomi.chareditor.data.repository.CachedFetchOutcome
 import com.resomi.chareditor.data.repository.CorruptedDraftException
 import com.resomi.chareditor.data.repository.GitHubIndexRepository
@@ -42,9 +46,12 @@ class EditorViewModel(
     private val gitHubRawClient: GitHubRawClient = OkHttpGitHubRawClient(),
     private val gitHubIndexRepository: GitHubIndexRepository? = null,
     private val wordPriorityRepository: WordPriorityRepository? = null,
+    private val patStore: GitHubPatStore? = null,
+    private val patDiagnosticsClient: GitHubPatDiagnosticsClient? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val dbMutex = Mutex()
+    private val patMutex = Mutex()
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
@@ -53,6 +60,8 @@ class EditorViewModel(
     private val initialLoadJob: Job
     private var remoteLoadJob: Job? = null
     private var indexSyncJob: Job? = null
+    private var patTestJob: Job? = null
+    private var patTestVersion: Long = 0L
     private var navigationVersion: Long = 0L
 
     init {
@@ -96,6 +105,13 @@ class EditorViewModel(
                                 ),
                         )
                     }
+                }
+            }
+        }
+        patStore?.let { store ->
+            viewModelScope.launch {
+                store.hasPatFlow.collect { hasPat ->
+                    _uiState.update { it.copy(settings = it.settings.copy(hasGitHubPat = hasPat)) }
                 }
             }
         }
@@ -1128,17 +1144,24 @@ class EditorViewModel(
         indexSyncJob =
             viewModelScope.launch {
                 try {
-                    when (val outcome = repo.syncIndex()) {
-                        is IndexSyncOutcome.Synced -> {
-                            _uiState.update { it.copy(message = "Synced ${outcome.totalCount} GitHub characters") }
+                    var clearedNotice: String? = null
+                    val token =
+                        when (val patRes = patStore?.let { patMutex.withLock { withContext(ioDispatcher) { it.readPat() } } }) {
+                            is PatReadResult.Present -> patRes.token
+                            is PatReadResult.ClearedInvalid -> {
+                                clearedNotice = patRes.reason
+                                null
+                            }
+                            PatReadResult.Missing, null -> null
                         }
-                        IndexSyncOutcome.NotModified -> {
-                            _uiState.update { it.copy(message = "GitHub index is already up to date") }
+                    val syncMsg =
+                        when (val outcome = repo.syncIndex(authToken = token)) {
+                            is IndexSyncOutcome.Synced -> "Synced ${outcome.totalCount} GitHub characters"
+                            IndexSyncOutcome.NotModified -> "GitHub index is already up to date"
+                            is IndexSyncOutcome.Error -> "GitHub sync failed: ${outcome.message}"
                         }
-                        is IndexSyncOutcome.Error -> {
-                            _uiState.update { it.copy(message = "GitHub sync failed: ${outcome.message}") }
-                        }
-                    }
+                    val combined = if (clearedNotice != null) "$clearedNotice. $syncMsg" else syncMsg
+                    _uiState.update { it.copy(message = combined) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1147,6 +1170,204 @@ class EditorViewModel(
                     _uiState.update { it.copy(browser = it.browser.copy(isSyncingIndex = false)) }
                 }
             }
+    }
+
+    private fun cancelInFlightPatTest(): Long {
+        patTestJob?.cancel()
+        patTestJob = null
+        patTestVersion++
+        return patTestVersion
+    }
+
+    fun saveGitHubPat(rawToken: String) {
+        val store = patStore ?: return
+        cancelInFlightPatTest()
+        _uiState.update {
+            it.copy(
+                settings =
+                    it.settings.copy(
+                        isTestingPat = false,
+                        patDiagnostic = null,
+                        statusMessage = null,
+                        isStatusError = false,
+                    ),
+            )
+        }
+        viewModelScope.launch {
+            patMutex.withLock {
+                try {
+                    withContext(ioDispatcher) { store.savePat(rawToken) }
+                    _uiState.update {
+                        it.copy(
+                            settings =
+                                it.settings.copy(
+                                    patDiagnostic = null,
+                                    statusMessage = "GitHub PAT saved (encrypted)",
+                                    isStatusError = false,
+                                ),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(
+                            settings =
+                                it.settings.copy(
+                                    statusMessage = "Failed to save PAT: ${e.message ?: "invalid token"}",
+                                    isStatusError = true,
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearGitHubPat() {
+        val store = patStore ?: return
+        cancelInFlightPatTest()
+        _uiState.update {
+            it.copy(
+                settings =
+                    it.settings.copy(
+                        isTestingPat = false,
+                        patDiagnostic = null,
+                        statusMessage = null,
+                        isStatusError = false,
+                    ),
+            )
+        }
+        viewModelScope.launch {
+            patMutex.withLock {
+                try {
+                    withContext(ioDispatcher) { store.clearPat() }
+                    _uiState.update {
+                        it.copy(
+                            settings =
+                                it.settings.copy(
+                                    patDiagnostic = null,
+                                    statusMessage = "GitHub PAT cleared",
+                                    isStatusError = false,
+                                ),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(
+                            settings =
+                                it.settings.copy(
+                                    statusMessage = "Failed to clear PAT: ${e.message ?: "error"}",
+                                    isStatusError = true,
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun testGitHubPat(candidateToken: String? = null) {
+        val client = patDiagnosticsClient ?: return
+        if (patTestJob?.isActive == true) return
+        val version = ++patTestVersion
+        _uiState.update {
+            it.copy(
+                settings =
+                    it.settings.copy(
+                        isTestingPat = true,
+                        patDiagnostic = null,
+                        statusMessage = null,
+                        isStatusError = false,
+                    ),
+            )
+        }
+        patTestJob =
+            viewModelScope.launch {
+                try {
+                    val tokenToTest =
+                        candidateToken?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: when (
+                                val patRes =
+                                    patStore?.let { patMutex.withLock { withContext(ioDispatcher) { it.readPat() } } }
+                            ) {
+                                is PatReadResult.Present -> patRes.token
+                                is PatReadResult.ClearedInvalid -> {
+                                    if (patTestVersion == version) {
+                                        _uiState.update {
+                                            it.copy(
+                                                settings =
+                                                    it.settings.copy(
+                                                        patDiagnostic =
+                                                            PatDiagnosticReport(isValid = false, summary = patRes.reason),
+                                                    ),
+                                            )
+                                        }
+                                    }
+                                    return@launch
+                                }
+                                PatReadResult.Missing, null -> {
+                                    if (patTestVersion == version) {
+                                        _uiState.update {
+                                            it.copy(
+                                                settings =
+                                                    it.settings.copy(
+                                                        patDiagnostic =
+                                                            PatDiagnosticReport(
+                                                                isValid = false,
+                                                                summary = "No GitHub PAT entered or saved",
+                                                            ),
+                                                    ),
+                                            )
+                                        }
+                                    }
+                                    return@launch
+                                }
+                            }
+                    val report = client.testPat(tokenToTest)
+                    if (patTestVersion == version) {
+                        _uiState.update { it.copy(settings = it.settings.copy(patDiagnostic = report)) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (patTestVersion == version) {
+                        _uiState.update {
+                            it.copy(
+                                settings =
+                                    it.settings.copy(
+                                        patDiagnostic =
+                                            PatDiagnosticReport(
+                                                isValid = false,
+                                                summary = "PAT test failed: ${e.message ?: "error"}",
+                                            ),
+                                    ),
+                            )
+                        }
+                    }
+                } finally {
+                    if (patTestVersion == version) {
+                        _uiState.update { it.copy(settings = it.settings.copy(isTestingPat = false)) }
+                    }
+                }
+            }
+    }
+
+    fun clearPatDiagnostic() {
+        cancelInFlightPatTest()
+        _uiState.update {
+            it.copy(
+                settings =
+                    it.settings.copy(
+                        isTestingPat = false,
+                        patDiagnostic = null,
+                        statusMessage = null,
+                        isStatusError = false,
+                    ),
+            )
+        }
     }
 
     fun importJson(rawJson: String) {

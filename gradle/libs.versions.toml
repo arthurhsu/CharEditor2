@@ -2,6 +2,7 @@
 androidGradlePlugin = "9.0.1"
 androidxActivity = "1.13.0"
 androidxComposeBom = "2026.03.01"
+androidxDatastore = "1.1.7"
 androidxLifecycle = "2.10.0"
 androidxTest = "1.7.0"
 coroutines = "1.10.2"
@@ -21,6 +22,7 @@ androidx-compose-material3 = { group = "androidx.compose.material3", name = "mat
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
 androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
 androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "androidxDatastore" }
 androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "androidxLifecycle" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "androidxLifecycle" }
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }

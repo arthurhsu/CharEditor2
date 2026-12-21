@@ -58,6 +58,8 @@ import com.resomi.chareditor.ui.panels.NudgePad
 import com.resomi.chareditor.ui.panels.PreviewStrip
 import com.resomi.chareditor.ui.panels.SimplifyBar
 import com.resomi.chareditor.ui.panels.TagPanel
+import com.resomi.chareditor.ui.settings.SettingsCallbacks
+import com.resomi.chareditor.ui.settings.SettingsDialog
 import kotlin.math.roundToInt
 
 private val COMPACT_WIDTH_BREAKPOINT = 600.dp
@@ -109,18 +111,22 @@ fun EditorScreen(
     onMessageShown: () -> Unit,
     modifier: Modifier = Modifier,
     browserCallbacks: BrowserCallbacks = BrowserCallbacks(),
+    settingsCallbacks: SettingsCallbacks = SettingsCallbacks(),
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val rootFocusRequester = remember { FocusRequester() }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var showOpenDialog by rememberSaveable { mutableStateOf(false) }
+    var showSettingsDialog by rememberSaveable { mutableStateOf(false) }
     var compactPanelOpen by rememberSaveable { mutableStateOf(false) }
     var rightPanelTab by rememberSaveable { mutableStateOf(RightPanelTab.INSPECT) }
     var isBrowserSearchFocused by remember { mutableStateOf(false) }
     var isSpacePanPressed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(windowFocused, showOpenDialog, isBrowserSearchFocused) {
-        if (!windowFocused || showOpenDialog || isBrowserSearchFocused) {
+    val suppressTextKeys = showOpenDialog || showSettingsDialog || isBrowserSearchFocused
+
+    LaunchedEffect(windowFocused, suppressTextKeys) {
+        if (!windowFocused || suppressTextKeys) {
             isSpacePanPressed = false
         } else {
             rootFocusRequester.requestFocus()
@@ -142,7 +148,7 @@ fun EditorScreen(
                     val shortcut =
                         DesktopKeys.resolve(
                             event = keyEvent,
-                            suppressTextEditingKeys = showOpenDialog || isBrowserSearchFocused,
+                            suppressTextEditingKeys = suppressTextKeys,
                             hasSelection = uiState.selectedStrokeIndices.isNotEmpty(),
                         ) ?: return@onPreviewKeyEvent false
                     when (shortcut) {
@@ -186,6 +192,7 @@ fun EditorScreen(
                         onUpdateGuides = onUpdateGuides,
                         onOpenChars = { showOpenDialog = true },
                         onExportJson = onExportJsonClick,
+                        onOpenSettings = { showSettingsDialog = true },
                     )
 
                     VerticalDivider()
@@ -294,6 +301,14 @@ fun EditorScreen(
             onDismiss = { showOpenDialog = false },
         )
     }
+
+    if (showSettingsDialog) {
+        SettingsDialog(
+            settingsState = uiState.settings,
+            callbacks = settingsCallbacks,
+            onDismiss = { showSettingsDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -305,6 +320,7 @@ private fun LeftStudioRail(
     onUpdateGuides: ((GuideConfig) -> GuideConfig) -> Unit,
     onOpenChars: () -> Unit,
     onExportJson: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     var guidesMenuExpanded by remember { mutableStateOf(false) }
 
@@ -388,6 +404,13 @@ private fun LeftStudioRail(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Export", maxLines = 1)
+        }
+        OutlinedButton(
+            onClick = onOpenSettings,
+            contentPadding = RAIL_BUTTON_PADDING,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (uiState.settings.hasGitHubPat) "PAT ✓" else "Settings", maxLines = 1)
         }
     }
 }
