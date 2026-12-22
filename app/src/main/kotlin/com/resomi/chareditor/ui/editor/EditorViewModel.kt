@@ -928,8 +928,38 @@ class EditorViewModel(
     }
 
     /**
+     * Selects all visible strokes in the active glyph and switches to Select/Transform mode so
+     * the entire glyph can be dragged, scaled, or rotated directly on the canvas.
+     */
+    fun selectAllStrokes() {
+        _uiState.update { state ->
+            if (!state.hasSelectedCharacter || state.isTransientEditActive) return@update state
+            val visible =
+                state.activeGlyph.strokes.indices
+                    .filter { it !in state.hiddenStrokeIndices }
+                    .toSet()
+            if (visible.isEmpty()) return@update state
+            val singleIdx = visible.singleOrNull()
+            val keepRaw = state.activeStrokeRawDots?.takeIf { it.first == singleIdx }
+            state.copy(
+                activeTool = EditorTool.SELECT,
+                selectedStrokeIndices = visible,
+                selectedNodeIndex = null,
+                activeNodeDrag = null,
+                activeTransform = null,
+                liveDragStrokes = null,
+                activeStrokeRawDots = keepRaw,
+                simplifyTolerance = if (keepRaw != null) state.simplifyTolerance else 0.0,
+                lastSimplifyError = if (keepRaw != null) state.lastSimplifyError else 0.0,
+                simplifyPreview = null,
+            )
+        }
+    }
+
+    /**
      * Applies exact numeric scale, rotation, and translation to the selected visible stroke(s)
-     * in one unified Undo snapshot.
+     * — or to all visible strokes of the active glyph when [fallbackToWholeGlyph] is true and
+     * nothing is selected — in one unified Undo snapshot.
      */
     fun applyNumericTransform(
         dx: Int,
@@ -937,6 +967,7 @@ class EditorViewModel(
         scaleXPercent: Double,
         scaleYPercent: Double,
         rotateDegrees: Double,
+        fallbackToWholeGlyph: Boolean = false,
     ) {
         if (dx !in -511..511 || dy !in -511..511) return
         if (!scaleXPercent.isFinite() || !scaleYPercent.isFinite() || !rotateDegrees.isFinite()) return
@@ -945,15 +976,12 @@ class EditorViewModel(
         var nextCharacter: Character? = null
         _uiState.update { cur ->
             nextCharacter = null
-            if (cur.isTransientEditActive) return@update cur
+            if (!cur.hasSelectedCharacter || cur.isTransientEditActive) return@update cur
             val baseStrokes = cur.activeGlyph.strokes
-            val sortedIndices =
-                cur.selectedStrokeIndices
-                    .filter { it in baseStrokes.indices && it !in cur.hiddenStrokeIndices }
-                    .sorted()
-            if (sortedIndices.isEmpty()) return@update cur
+            val (selectedVisible, targetIndices) = resolveTransformTargetIndices(cur, fallbackToWholeGlyph)
+            if (targetIndices.isEmpty()) return@update cur
 
-            val selectedBase = sortedIndices.map { baseStrokes[it] }
+            val selectedBase = targetIndices.map { baseStrokes[it] }
             val transformed =
                 TransformMath.transformAffine(
                     strokes = selectedBase,
@@ -966,13 +994,14 @@ class EditorViewModel(
             if (transformed == selectedBase) return@update cur
 
             val mutable = baseStrokes.toMutableList()
-            for (i in sortedIndices.indices) {
-                mutable[sortedIndices[i]] = transformed[i]
+            for (i in targetIndices.indices) {
+                mutable[targetIndices[i]] = transformed[i]
             }
+            val keptSelection = if (selectedVisible.isNotEmpty()) selectedVisible.toSet() else emptySet()
             val (nextState, built) =
                 cur.withCommittedStrokes(
                     updatedStrokes = mutable,
-                    selectedStrokeIndices = sortedIndices.toSet(),
+                    selectedStrokeIndices = keptSelection,
                     selectedNodeIndex = null,
                 )
             nextCharacter = built
@@ -1218,29 +1247,29 @@ class EditorViewModel(
     }
 
     /**
-     * Nudges the selected node (when a node is selected) or the entire selected stroke
+     * Nudges the selected node (when a node is selected), selected stroke(s), or all visible
+     * strokes of the active glyph (when [fallbackToWholeGlyph] is true and nothing is selected)
      * by ([dx], [dy]) canvas units with border-safe clamping and single-point collapse protection.
      */
     fun nudgeSelection(
         dx: Int,
         dy: Int,
+        fallbackToWholeGlyph: Boolean = false,
     ) {
         if (dx == 0 && dy == 0) return
         var nextCharacter: Character? = null
         _uiState.update { cur ->
             nextCharacter = null
+            if (!cur.hasSelectedCharacter || cur.isTransientEditActive) return@update cur
             val baseStrokes = cur.activeGlyph.strokes
-            val validIndices =
-                cur.selectedStrokeIndices
-                    .filter { it in baseStrokes.indices && it !in cur.hiddenStrokeIndices }
-                    .sorted()
-            if (validIndices.isEmpty()) return@update cur
+            val (selectedVisible, targetIndices) = resolveTransformTargetIndices(cur, fallbackToWholeGlyph)
+            if (targetIndices.isEmpty()) return@update cur
 
             val updatedStrokes: List<Stroke>
             val keptNodeIdx: Int?
 
-            if (validIndices.size == 1 && cur.selectedNodeIndex != null) {
-                val sIdx = validIndices.first()
+            if (selectedVisible.size == 1 && cur.selectedNodeIndex != null) {
+                val sIdx = selectedVisible.first()
                 val origStroke = baseStrokes[sIdx]
                 val nIdx = cur.selectedNodeIndex
                 if (nIdx !in origStroke.dots.indices) return@update cur
@@ -1256,21 +1285,22 @@ class EditorViewModel(
                     }
                 keptNodeIdx = nIdx
             } else {
-                val selectedBase = validIndices.map { baseStrokes[it] }
+                val selectedBase = targetIndices.map { baseStrokes[it] }
                 val translated = TransformMath.translate(selectedBase, dx, dy)
                 if (translated == selectedBase) return@update cur
                 val mutable = baseStrokes.toMutableList()
-                for (i in validIndices.indices) {
-                    mutable[validIndices[i]] = translated[i]
+                for (i in targetIndices.indices) {
+                    mutable[targetIndices[i]] = translated[i]
                 }
                 updatedStrokes = mutable
                 keptNodeIdx = null
             }
 
+            val keptSelection = if (selectedVisible.isNotEmpty()) selectedVisible.toSet() else emptySet()
             val (nextState, built) =
                 cur.withCommittedStrokes(
                     updatedStrokes = updatedStrokes,
-                    selectedStrokeIndices = validIndices.toSet(),
+                    selectedStrokeIndices = keptSelection,
                     selectedNodeIndex = keptNodeIdx,
                 )
             nextCharacter = built
@@ -3182,6 +3212,24 @@ class EditorViewModel(
             )
         }
         refreshUnderlayPhotoFor(character.code)
+    }
+
+    private fun resolveTransformTargetIndices(
+        cur: EditorUiState,
+        fallbackToWholeGlyph: Boolean,
+    ): Pair<List<Int>, List<Int>> {
+        val baseStrokes = cur.activeGlyph.strokes
+        val selectedVisible =
+            cur.selectedStrokeIndices
+                .filter { it in baseStrokes.indices && it !in cur.hiddenStrokeIndices }
+                .sorted()
+        val targets =
+            when {
+                selectedVisible.isNotEmpty() -> selectedVisible
+                fallbackToWholeGlyph -> baseStrokes.indices.filter { it !in cur.hiddenStrokeIndices }
+                else -> emptyList()
+            }
+        return selectedVisible to targets
     }
 
     private fun EditorUiState.withCommittedStrokes(

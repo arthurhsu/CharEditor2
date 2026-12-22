@@ -25,6 +25,10 @@ class DesktopKeysTest {
             DesktopShortcut.ResetZoom,
             DesktopKeys.resolve(Key.Zero, KeyEventType.KeyDown, isCtrlOrMeta = true, isShift = false, isAlt = false, false, false),
         )
+        assertEquals(
+            DesktopShortcut.SelectAll,
+            DesktopKeys.resolve(Key.A, KeyEventType.KeyDown, isCtrlOrMeta = true, isShift = false, isAlt = false, false, false),
+        )
 
         assertEquals(
             DesktopShortcut.SelectTool(EditorTool.DRAW),

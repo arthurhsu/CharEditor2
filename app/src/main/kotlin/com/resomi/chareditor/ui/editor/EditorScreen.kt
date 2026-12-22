@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -145,8 +146,12 @@ fun EditorScreen(
     var isBrowserSearchFocused by remember { mutableStateOf(false) }
     var isSpacePanPressed by remember { mutableStateOf(false) }
 
+    val hasVisibleStrokes =
+        uiState.hasSelectedCharacter &&
+            uiState.activeGlyph.strokes.indices
+                .any { it !in uiState.hiddenStrokeIndices }
     val hasConflictDialog = uiState.drive.pendingConflicts.isNotEmpty()
-    val numericTransformOpen = showNumericTransformDialog && uiState.selectedStrokeIndices.isNotEmpty()
+    val numericTransformOpen = showNumericTransformDialog && hasVisibleStrokes
     val componentImportOpen = uiState.componentImport.isOpen
     val suppressTextKeys =
         !uiState.hasSelectedCharacter ||
@@ -164,8 +169,8 @@ fun EditorScreen(
         }
     }
 
-    LaunchedEffect(uiState.selectedStrokeIndices) {
-        if (uiState.selectedStrokeIndices.isEmpty()) {
+    LaunchedEffect(hasVisibleStrokes) {
+        if (!hasVisibleStrokes) {
             showNumericTransformDialog = false
         }
     }
@@ -202,6 +207,7 @@ fun EditorScreen(
                         is DesktopShortcut.SelectTool -> onSelectTool(shortcut.tool)
                         is DesktopShortcut.Nudge -> onNudgeSelection(shortcut.dx, shortcut.dy)
                         DesktopShortcut.DeleteSelection -> onDeleteSelectedNodeOrStroke()
+                        DesktopShortcut.SelectAll -> powerToolsCallbacks.onSelectAllStrokes()
                         DesktopShortcut.ResetZoom -> onResetViewport()
                         is DesktopShortcut.SpacePan -> {
                             val wasActive = isSpacePanPressed
@@ -281,6 +287,7 @@ fun EditorScreen(
                         onInsertNodeOnCurve = onInsertNodeOnCurve,
                         onDeleteSelectedNodeOrStroke = onDeleteSelectedNodeOrStroke,
                         onSelectStrokesByLasso = powerToolsCallbacks.onSelectStrokesByLasso,
+                        onSelectAllStrokes = powerToolsCallbacks.onSelectAllStrokes,
                         onOpenNumericTransform = { showNumericTransformDialog = true },
                         onShowAllStrokes = strokeListCallbacks.onShowAllStrokes,
                         onToggleRightPanel = togglePanel,
@@ -298,7 +305,10 @@ fun EditorScreen(
                             onCancelSimplify = onCancelSimplify,
                             onPruneSafestPoint = onPruneSafestPoint,
                             onOptimizeAllStrokes = powerToolsCallbacks.onOptimizeAllStrokes,
+                            onSelectAllStrokes = powerToolsCallbacks.onSelectAllStrokes,
                             onNudgeSelection = onNudgeSelection,
+                            onApplyNumericTransform = powerToolsCallbacks.onApplyNumericTransform,
+                            onOpenNumericTransform = { showNumericTransformDialog = true },
                             onToggleGlyphTag = onToggleGlyphTag,
                             onSelectGlyph = onSelectGlyph,
                             onAddGlyph = onAddGlyph,
@@ -336,7 +346,10 @@ fun EditorScreen(
                             onCancelSimplify = onCancelSimplify,
                             onPruneSafestPoint = onPruneSafestPoint,
                             onOptimizeAllStrokes = powerToolsCallbacks.onOptimizeAllStrokes,
+                            onSelectAllStrokes = powerToolsCallbacks.onSelectAllStrokes,
                             onNudgeSelection = onNudgeSelection,
+                            onApplyNumericTransform = powerToolsCallbacks.onApplyNumericTransform,
+                            onOpenNumericTransform = { showNumericTransformDialog = true },
                             onToggleGlyphTag = onToggleGlyphTag,
                             onSelectGlyph = onSelectGlyph,
                             onAddGlyph = onAddGlyph,
@@ -413,6 +426,7 @@ fun EditorScreen(
     if (numericTransformOpen) {
         NumericTransformDialog(
             selectedCount = uiState.selectedStrokeIndices.size,
+            hasHiddenStrokes = uiState.hiddenStrokeIndices.isNotEmpty(),
             onApply = powerToolsCallbacks.onApplyNumericTransform,
             onDismiss = { showNumericTransformDialog = false },
         )
@@ -887,6 +901,7 @@ private fun CenterCanvasStage(
     onInsertNodeOnCurve: (Int, Int, Pt) -> Unit,
     onDeleteSelectedNodeOrStroke: () -> Unit,
     onSelectStrokesByLasso: (Set<Int>, Boolean) -> Unit,
+    onSelectAllStrokes: () -> Unit,
     onOpenNumericTransform: () -> Unit,
     onShowAllStrokes: () -> Unit,
     onToggleRightPanel: () -> Unit,
@@ -1005,13 +1020,20 @@ private fun CenterCanvasStage(
                     uiState = uiState,
                     onDeleteSelectedNodeOrStroke = onDeleteSelectedNodeOrStroke,
                 )
-            EditorTool.SELECT ->
+            EditorTool.SELECT -> {
+                val visibleCount =
+                    uiState.activeGlyph.strokes.indices
+                        .count { it !in uiState.hiddenStrokeIndices }
                 SelectContextBar(
                     selectedCount = uiState.selectedStrokeIndices.size,
+                    visibleCount = visibleCount,
+                    hasHiddenStrokes = uiState.hiddenStrokeIndices.isNotEmpty(),
                     enabled = !uiState.isTransientEditActive,
+                    onSelectAll = onSelectAllStrokes,
                     onOpenNumericTransform = onOpenNumericTransform,
                     onDeleteSelected = onDeleteSelectedNodeOrStroke,
                 )
+            }
             EditorTool.DRAW -> Unit
         }
 
@@ -1058,19 +1080,25 @@ private fun CenterCanvasStage(
 @Composable
 private fun SelectContextBar(
     selectedCount: Int,
+    visibleCount: Int,
+    hasHiddenStrokes: Boolean,
     enabled: Boolean,
+    onSelectAll: () -> Unit,
     onOpenNumericTransform: () -> Unit,
     onDeleteSelected: () -> Unit,
 ) {
+    val allLabel = if (hasHiddenStrokes) "Visible ($selectedCount)" else "Whole glyph ($selectedCount)"
     val statusText =
-        when (selectedCount) {
-            0 -> "Tap or drag lasso to select (Shift for multi)"
-            1 -> "1 stroke selected · Drag box or handles to transform"
-            else -> "$selectedCount strokes selected · Drag box or handles to transform"
+        when {
+            visibleCount == 0 -> "Draw strokes first to select or transform"
+            selectedCount == 0 -> "Tap stroke, drag lasso, or tap All"
+            selectedCount == visibleCount && visibleCount > 1 -> "$allLabel · Drag box or handles"
+            selectedCount == 1 -> "1 stroke selected · Drag box or handles"
+            else -> "$selectedCount strokes selected · Drag box or handles"
         }
     Row(
         modifier = Modifier.fillMaxWidth().height(48.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1081,18 +1109,43 @@ private fun SelectContextBar(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (selectedCount > 0) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onOpenNumericTransform, enabled = enabled) {
-                    Text("Numeric...")
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (visibleCount > 0 && selectedCount < visibleCount) {
+                TextButton(
+                    onClick = onSelectAll,
+                    enabled = enabled,
+                    contentPadding = RAIL_BUTTON_PADDING,
+                    modifier = Modifier.defaultMinSize(minWidth = 1.dp),
+                ) {
+                    Text("All", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
-                TextButton(onClick = onDeleteSelected, enabled = enabled) {
+            }
+            if (visibleCount > 0) {
+                TextButton(
+                    onClick = onOpenNumericTransform,
+                    enabled = enabled,
+                    contentPadding = RAIL_BUTTON_PADDING,
+                    modifier = Modifier.defaultMinSize(minWidth = 1.dp),
+                ) {
+                    Text("Exact...", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                }
+            }
+            if (selectedCount > 0) {
+                TextButton(
+                    onClick = onDeleteSelected,
+                    enabled = enabled,
+                    contentPadding = RAIL_BUTTON_PADDING,
+                    modifier = Modifier.defaultMinSize(minWidth = 1.dp),
+                ) {
                     Text(
-                        text = if (selectedCount == 1) "Delete Stroke" else "Delete ($selectedCount)",
+                        text = if (selectedCount == 1) "Delete" else "Del ($selectedCount)",
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -1152,7 +1205,10 @@ private fun RightStudioPanel(
     onCancelSimplify: () -> Unit,
     onPruneSafestPoint: () -> Unit,
     onOptimizeAllStrokes: () -> Unit,
+    onSelectAllStrokes: () -> Unit,
     onNudgeSelection: (Int, Int) -> Unit,
+    onApplyNumericTransform: (Int, Int, Double, Double, Double) -> Unit,
+    onOpenNumericTransform: () -> Unit,
     onToggleGlyphTag: (GlyphTag) -> Unit,
     onSelectGlyph: (Int) -> Unit,
     onAddGlyph: () -> Unit,
@@ -1279,6 +1335,9 @@ private fun RightStudioPanel(
 
                             val selectedStroke = uiState.selectedStroke
                             val selectedCount = uiState.selectedStrokeIndices.size
+                            val visibleStrokeCount =
+                                uiState.activeGlyph.strokes.indices
+                                    .count { it !in uiState.hiddenStrokeIndices }
                             if (selectedStroke != null) {
                                 SimplifyBar(
                                     baselinePointCount = uiState.simplifyBaselinePointCount,
@@ -1294,27 +1353,58 @@ private fun RightStudioPanel(
                                 )
 
                                 HorizontalDivider()
+                            }
 
-                                val nudgeLabel =
-                                    if (uiState.selectedNode != null) {
-                                        "Nudge Node #${(uiState.selectedNodeIndex ?: 0) + 1}"
-                                    } else {
-                                        "Nudge Stroke #${(uiState.selectedStrokeIndex ?: 0) + 1}"
+                            if (visibleStrokeCount > 0) {
+                                val hasHidden = uiState.hiddenStrokeIndices.isNotEmpty()
+                                val wholeTargetNoun = if (hasHidden) "Visible Strokes" else "Whole Glyph"
+                                val isNodeTarget = selectedStroke != null && uiState.selectedNode != null
+                                val targetLabel =
+                                    when {
+                                        isNodeTarget -> "Nudge Node #${(uiState.selectedNodeIndex ?: 0) + 1}"
+                                        selectedStroke != null -> "Stroke #${(uiState.selectedStrokeIndex ?: 0) + 1}"
+                                        selectedCount > 1 ->
+                                            if (selectedCount == visibleStrokeCount) {
+                                                "$wholeTargetNoun ($selectedCount)"
+                                            } else {
+                                                "$selectedCount Strokes"
+                                            }
+                                        else -> wholeTargetNoun
                                     }
                                 NudgePad(
-                                    targetLabel = nudgeLabel,
+                                    targetLabel = targetLabel,
                                     enabled = !isTransientPreview,
                                     onNudge = onNudgeSelection,
+                                    onScale =
+                                        if (isNodeTarget) {
+                                            null
+                                        } else {
+                                            { pct -> onApplyNumericTransform(0, 0, pct, pct, 0.0) }
+                                        },
+                                    onRotate =
+                                        if (isNodeTarget) {
+                                            null
+                                        } else {
+                                            { deg -> onApplyNumericTransform(0, 0, 100.0, 100.0, deg) }
+                                        },
+                                    onOpenNumericTransform = if (isNodeTarget) null else onOpenNumericTransform,
                                 )
-                            } else if (selectedCount > 1) {
-                                NudgePad(
-                                    targetLabel = "Nudge $selectedCount Strokes",
-                                    enabled = !isTransientPreview,
-                                    onNudge = onNudgeSelection,
-                                )
+                                if (selectedCount < visibleStrokeCount || uiState.activeTool != EditorTool.SELECT) {
+                                    OutlinedButton(
+                                        onClick = onSelectAllStrokes,
+                                        enabled = !isTransientPreview,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "Select $wholeTargetNoun on Canvas",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             } else {
                                 Text(
-                                    text = "Draw or select a stroke to optimize points",
+                                    text = "Draw a stroke to optimize points or transform",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

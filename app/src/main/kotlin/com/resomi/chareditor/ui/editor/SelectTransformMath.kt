@@ -66,6 +66,7 @@ data class CanvasRect(
 
 data class PowerToolsCallbacks(
     val onSelectStrokesByLasso: (Set<Int>, Boolean) -> Unit = { _, _ -> },
+    val onSelectAllStrokes: () -> Unit = {},
     val onOptimizeAllStrokes: () -> Unit = {},
     val onApplyNumericTransform: (
         dx: Int,
@@ -84,7 +85,7 @@ object SelectTransformMath {
     const val MIN_ROTATE_HANDLE_OFFSET: Double = 8.0
     const val MIN_SCALE_RATIO: Double = 0.05
     const val MAX_SCALE_RATIO: Double = 16.0
-    private const val HANDLE_CANVAS_MARGIN: Double = 4.0
+    private const val HANDLE_CANVAS_MARGIN: Double = 10.0
 
     fun rotateHandleOffset(viewportZoom: Float): Double {
         val zoom = if (viewportZoom.isFinite()) viewportZoom.coerceAtLeast(1f) else 1f
