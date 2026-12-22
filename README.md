@@ -52,9 +52,25 @@ Output APK: `app/build/outputs/apk/release/app-release-unsigned.apk` (sign with 
 
 ## Installing and Running on an Emulator or Device
 
-Make sure an Android Tablet / Android Desktop emulator or physical device (Android 12L / API 32+) is connected (`adb devices`).
+`adb` lives in your Android SDK's `platform-tools` directory and is not on the default `PATH` on macOS. Add it to your shell
+(or `~/.zshrc` / `~/.bashrc`):
 
-Using Gradle:
+```bash
+# macOS (default Android Studio SDK location)
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export PATH="$ANDROID_HOME/platform-tools:$PATH"
+```
+
+On Linux, use `$HOME/Android/Sdk/platform-tools`; on Windows, add `%LOCALAPPDATA%\Android\Sdk\platform-tools` to `Path`.
+
+For a physical tablet, enable **Developer options → USB debugging** on the tablet, connect it over a data-capable USB cable,
+and accept the **Allow USB debugging** prompt. Verify your target (Android 12L / API 32+) shows as `device`:
+
+```bash
+adb devices -l
+```
+
+Using Gradle (`installDebug` does not require `adb` on `PATH`):
 
 ```bash
 ./gradlew installDebug
