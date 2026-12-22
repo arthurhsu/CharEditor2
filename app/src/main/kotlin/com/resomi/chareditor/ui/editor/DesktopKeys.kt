@@ -26,6 +26,8 @@ sealed interface DesktopShortcut {
 
     data object DeleteSelection : DesktopShortcut
 
+    data object SelectAll : DesktopShortcut
+
     data object ResetZoom : DesktopShortcut
 
     data class SpacePan(
@@ -74,6 +76,7 @@ object DesktopKeys {
 
         if (isCtrlOrMeta) {
             return when (key) {
+                Key.A -> if (!isShift) DesktopShortcut.SelectAll else null
                 Key.Z -> if (isShift) DesktopShortcut.Redo else DesktopShortcut.Undo
                 Key.Y -> if (!isShift) DesktopShortcut.Redo else null
                 Key.Zero, Key.NumPad0 -> if (!isShift) DesktopShortcut.ResetZoom else null

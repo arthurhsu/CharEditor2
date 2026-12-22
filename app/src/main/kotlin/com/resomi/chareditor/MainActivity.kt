@@ -124,7 +124,9 @@ class MainActivity : ComponentActivity() {
                     onCommitSimplify = editorViewModel::commitSimplifyPreview,
                     onCancelSimplify = editorViewModel::cancelSimplifyPreview,
                     onPruneSafestPoint = editorViewModel::pruneSafestPoint,
-                    onNudgeSelection = editorViewModel::nudgeSelection,
+                    onNudgeSelection = { dx, dy ->
+                        editorViewModel.nudgeSelection(dx, dy, fallbackToWholeGlyph = true)
+                    },
                     onToggleGlyphTag = editorViewModel::toggleGlyphTag,
                     onSelectGlyph = editorViewModel::selectGlyph,
                     onAddGlyph = editorViewModel::addGlyph,
@@ -190,8 +192,18 @@ class MainActivity : ComponentActivity() {
                     powerToolsCallbacks =
                         PowerToolsCallbacks(
                             onSelectStrokesByLasso = editorViewModel::selectStrokesByLasso,
+                            onSelectAllStrokes = editorViewModel::selectAllStrokes,
                             onOptimizeAllStrokes = { editorViewModel.optimizeAllStrokesInGlyph() },
-                            onApplyNumericTransform = editorViewModel::applyNumericTransform,
+                            onApplyNumericTransform = { dx, dy, sx, sy, rot ->
+                                editorViewModel.applyNumericTransform(
+                                    dx = dx,
+                                    dy = dy,
+                                    scaleXPercent = sx,
+                                    scaleYPercent = sy,
+                                    rotateDegrees = rot,
+                                    fallbackToWholeGlyph = true,
+                                )
+                            },
                         ),
                     componentImportCallbacks =
                         ComponentImportCallbacks(

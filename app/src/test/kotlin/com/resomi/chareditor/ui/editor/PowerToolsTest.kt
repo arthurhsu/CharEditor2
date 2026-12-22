@@ -230,4 +230,79 @@ class PowerToolsTest {
                     .dots,
             )
         }
+
+    @Test
+    fun `selectAllStrokes and whole glyph fallback move enlarge and shrink visible strokes`() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            advanceUntilIdle()
+
+            val stroke0 = Stroke(listOf(Pt(100, 150), Pt(300, 150)))
+            val stroke1 = Stroke(listOf(Pt(100, 250), Pt(300, 250)))
+            val hiddenStroke = Stroke(listOf(Pt(400, 400), Pt(450, 450)))
+            val rawChar =
+                Character(
+                    text = "三",
+                    code = Character.codeFor("三"),
+                    glyphs = listOf(Glyph(strokes = listOf(stroke0, stroke1, hiddenStroke))),
+                )
+            vm.importJson(CharacterJsonCodec.encode(rawChar))
+            advanceUntilIdle()
+
+            // Hide stroke 2 and clear selection -> whole-glyph fallback transforms strokes 0 & 1 only.
+            vm.toggleStrokeVisibility(2)
+            vm.selectStroke(null)
+            assertEquals(emptySet<Int>(), vm.uiState.value.selectedStrokeIndices)
+
+            vm.nudgeSelection(dx = 10, dy = -5, fallbackToWholeGlyph = true)
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(110, 145), Pt(310, 145)),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots,
+            )
+            assertEquals(
+                listOf(Pt(110, 245), Pt(310, 245)),
+                vm.uiState.value.activeGlyph.strokes[1]
+                    .dots,
+            )
+            assertEquals(
+                hiddenStroke.dots,
+                vm.uiState.value.activeGlyph.strokes[2]
+                    .dots,
+            )
+            assertEquals(emptySet<Int>(), vm.uiState.value.selectedStrokeIndices)
+
+            // Whole-glyph enlarge (110%) scales strokes 0 & 1 around their shared center (210, 195).
+            vm.applyNumericTransform(
+                dx = 0,
+                dy = 0,
+                scaleXPercent = 110.0,
+                scaleYPercent = 110.0,
+                rotateDegrees = 0.0,
+                fallbackToWholeGlyph = true,
+            )
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(100, 140), Pt(320, 140)),
+                vm.uiState.value.activeGlyph.strokes[0]
+                    .dots,
+            )
+            assertEquals(
+                listOf(Pt(100, 250), Pt(320, 250)),
+                vm.uiState.value.activeGlyph.strokes[1]
+                    .dots,
+            )
+            assertEquals(
+                hiddenStroke.dots,
+                vm.uiState.value.activeGlyph.strokes[2]
+                    .dots,
+            )
+
+            // Select All selects visible strokes (0 & 1) and enters Select tool for canvas handles.
+            vm.selectTool(EditorTool.DRAW)
+            vm.selectAllStrokes()
+            assertEquals(EditorTool.SELECT, vm.uiState.value.activeTool)
+            assertEquals(setOf(0, 1), vm.uiState.value.selectedStrokeIndices)
+        }
 }

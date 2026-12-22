@@ -31,6 +31,7 @@ fun NumericTransformDialog(
     selectedCount: Int,
     onApply: (dx: Int, dy: Int, scaleXPercent: Double, scaleYPercent: Double, rotateDegrees: Double) -> Unit,
     onDismiss: () -> Unit,
+    hasHiddenStrokes: Boolean = false,
 ) {
     var dxText by rememberSaveable { mutableStateOf("0") }
     var dyText by rememberSaveable { mutableStateOf("0") }
@@ -43,7 +44,12 @@ fun NumericTransformDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = if (selectedCount == 1) "Numeric Transform (1 stroke)" else "Numeric Transform ($selectedCount strokes)",
+                text =
+                    when (selectedCount) {
+                        0 -> if (hasHiddenStrokes) "Transform Visible Strokes" else "Transform Whole Glyph"
+                        1 -> "Numeric Transform (1 stroke)"
+                        else -> "Numeric Transform ($selectedCount strokes)"
+                    },
             )
         },
         text = {

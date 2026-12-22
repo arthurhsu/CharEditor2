@@ -179,8 +179,8 @@ fun DrawScope.drawTransformOverlay(
     val scale = size.minDimension / CanvasSpec.GRID_SIZE.toFloat()
     if (scale <= 0f) return
     val zoom = viewportZoom.coerceAtLeast(1f)
-    val lineWidth = (1.6f * scale / zoom).coerceAtLeast(1f / zoom)
-    val handleHalf = (5.5f * scale / zoom).coerceAtLeast(3f / zoom)
+    val lineWidth = (2.0f * scale / zoom).coerceAtLeast(1.2f / zoom)
+    val handleHalf = (7.5f * scale / zoom).coerceAtLeast(4.5f / zoom)
     val rotateOffset = SelectTransformMath.rotateHandleOffset(zoom)
 
     val left = bounds.minX * scale
