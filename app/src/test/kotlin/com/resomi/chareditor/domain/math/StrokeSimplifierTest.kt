@@ -138,4 +138,107 @@ class StrokeSimplifierTest {
         assertEquals(1, dupCand!!.dotIndex)
         assertEquals(0.0, dupCand.error, 0.0)
     }
+
+    @Test
+    fun decimateClosePoints_collapsesSlowFingerHesitationAndPreservesSharpCornerApex() {
+        // Slow hesitation cluster in the middle of a vertical stroke with +-2px tremor.
+        val slowVertical =
+            listOf(
+                Pt(256, 80),
+                Pt(256, 180),
+                Pt(257, 181),
+                Pt(255, 182),
+                Pt(258, 184),
+                Pt(256, 185),
+                Pt(257, 187),
+                Pt(256, 400),
+            )
+        val decimatedVertical = StrokeSimplifier.decimateClosePoints(slowVertical)
+        val simplifiedVertical = StrokeSimplifier.simplify(decimatedVertical)
+        assertEquals(listOf(Pt(256, 80), Pt(256, 400)), simplifiedVertical.dots)
+
+        // Slow hesitation right around a sharp 90-degree CJK corner (┐) keeps the exact apex.
+        val slowCorner =
+            listOf(
+                Pt(100, 120),
+                Pt(334, 120),
+                Pt(337, 120),
+                Pt(340, 120),
+                Pt(340, 123),
+                Pt(340, 126),
+                Pt(340, 390),
+            )
+        val decimatedCorner = StrokeSimplifier.decimateClosePoints(slowCorner)
+        val simplifiedCorner = StrokeSimplifier.simplify(decimatedCorner)
+        assertEquals(listOf(Pt(100, 120), Pt(340, 120), Pt(340, 390)), simplifiedCorner.dots)
+
+        // Slow curved stroke sampled densely every ~2px with +-1px finger wobble collapses to sparse smooth nodes.
+        val slowArc =
+            List(120) { i ->
+                val t = i / 119.0
+                val jitter = if (i in 40..80 && i % 2 == 0) 1 else 0
+                val x = (360 - t * 240 + jitter).roundToInt()
+                val y = (90 + t * t * 320).roundToInt()
+                Pt(x, y)
+            }
+        val simplifiedArc = StrokeSimplifier.simplify(StrokeSimplifier.decimateClosePoints(slowArc))
+        assertEquals(slowArc.first(), simplifiedArc.dots.first())
+        assertEquals(slowArc.last(), simplifiedArc.dots.last())
+        assertTrue("Expected sparse nodes on slow curved stroke, got ${simplifiedArc.dots.size}", simplifiedArc.dots.size <= 6)
+
+        // Short 2-point stroke (< minDistance) preserves both endpoints intact.
+        assertEquals(
+            listOf(Pt(100, 100), Pt(105, 100)),
+            StrokeSimplifier.decimateClosePoints(listOf(Pt(100, 100), Pt(105, 100))),
+        )
+    }
+
+    @Test
+    fun detectProtectedCornerIndices_ignoresMicroTremorStepsShorterThanMinArmLength() {
+        val microTremor = listOf(Pt(200, 100), Pt(200, 200), Pt(202, 200), Pt(202, 202), Pt(200, 350))
+        assertTrue(StrokeSimplifier.detectProtectedCornerIndices(microTremor).isEmpty())
+
+        // Compact 15px CJK hook (>= MIN_CORNER_ARM_LENGTH) remains protected.
+        val compactHook = listOf(Pt(256, 100), Pt(256, 360), Pt(244, 348))
+        assertEquals(setOf(1), StrokeSimplifier.detectProtectedCornerIndices(compactHook))
+    }
+
+    @Test
+    fun decimateClosePoints_preservesCompactHooksClosedLoopsAndRunsFastOnLargeStreams() {
+        // Compact 9.2px CJK hook (arm in [8.0, 10.0)) must NOT be erased by decimation.
+        val compactHook = listOf(Pt(256, 100), Pt(256, 360), Pt(249, 354))
+        assertEquals(compactHook, StrokeSimplifier.decimateClosePoints(compactHook))
+        assertEquals(compactHook, StrokeSimplifier.simplify(StrokeSimplifier.decimateClosePoints(compactHook)).dots)
+
+        // Two sharp interior 90-degree corners separated by a 9px step stay preserved.
+        val tightStep = listOf(Pt(100, 100), Pt(100, 200), Pt(109, 200), Pt(109, 300))
+        assertEquals(tightStep, StrokeSimplifier.decimateClosePoints(tightStep))
+
+        // Small closed loop and out-and-back stroke never collapse below 3 points / 2 distinct points.
+        val smallLoop = listOf(Pt(100, 100), Pt(106, 100), Pt(106, 106), Pt(100, 106), Pt(100, 100))
+        val decimatedLoop = StrokeSimplifier.decimateClosePoints(smallLoop)
+        assertTrue("Small closed loop must keep >= 3 points, got $decimatedLoop", decimatedLoop.size >= 3)
+        assertEquals(Pt(100, 100), decimatedLoop.first())
+        assertEquals(Pt(100, 100), decimatedLoop.last())
+        assertTrue(decimatedLoop.toSet().size >= 2)
+
+        val outAndBack = listOf(Pt(100, 100), Pt(107, 100), Pt(100, 100))
+        assertEquals(outAndBack, StrokeSimplifier.decimateClosePoints(outAndBack))
+
+        // Dense 3,000-point slow stream runs cleanly in O(N log N) well within synchronous budget.
+        val hugeSlowStroke =
+            List(3_000) { i ->
+                val x = (40 + (i / 8) + (i % 3)).coerceIn(0, 511)
+                val y = (120 + (i / 10) + ((i + 1) % 3)).coerceIn(0, 511)
+                Pt(x, y)
+            }
+        StrokeSimplifier.decimateClosePoints(hugeSlowStroke)
+        val startNs = System.nanoTime()
+        val decimatedHuge = StrokeSimplifier.decimateClosePoints(hugeSlowStroke)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+        assertEquals(hugeSlowStroke.first(), decimatedHuge.first())
+        assertEquals(hugeSlowStroke.last(), decimatedHuge.last())
+        assertTrue("Expected significant decimation from 3000 pts, got ${decimatedHuge.size}", decimatedHuge.size < 100)
+        assertTrue("Expected fast O(N log N) decimation, took ${elapsedMs}ms", elapsedMs < 500.0)
+    }
 }
