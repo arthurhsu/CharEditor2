@@ -294,4 +294,133 @@ class UnderlayViewModelTest {
             )
             gate.complete(GitHubAssetFetchResult.NotFound)
         }
+
+    @Test
+    fun `auto fetch network failure surfaces snackbar error and retry restores underlay`() =
+        runTest(testDispatcher) {
+            val scanBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            var offline = true
+            val requestedCodes = mutableListOf<String>()
+            val factory =
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        EditorViewModel(
+                            draftRepository = repo,
+                            gitHubRawClient =
+                                object : GitHubRawClient {
+                                    override suspend fun fetchCharacterJson(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+
+                                    override suspend fun fetchAssetPng(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubAssetFetchResult {
+                                        requestedCodes.add(code)
+                                        return when {
+                                            code == "6C38" -> GitHubAssetFetchResult.NotFound
+                                            offline -> GitHubAssetFetchResult.Error("No network connection")
+                                            else -> GitHubAssetFetchResult.Found(scanBytes)
+                                        }
+                                    }
+                                },
+                            underlayStore = underlayStore,
+                            ioDispatcher = testDispatcher,
+                        ) as T
+                }
+            val vm = ViewModelProvider(viewModelStore, factory)[EditorViewModel::class.java]
+            advanceUntilIdle()
+
+            // Offline auto-fetch on 4E39 surfaces a clear error message instead of failing silently.
+            assertTrue(vm.openOrCreateCharacter("4E39"))
+            advanceUntilIdle()
+            val errMsg = vm.uiState.value.message
+            assertNotNull(errMsg)
+            assertTrue("Expected underlay error message, got $errMsg", errMsg!!.contains("Cannot load underlay"))
+            assertTrue(errMsg.contains("No network connection"))
+            assertEquals(errMsg, vm.uiState.value.underlay.loadErrorMessage)
+            assertNull(vm.uiState.value.underlay.photoPath)
+
+            // Switching to another char clears the stale underlay error message; 404 NotFound stays silent.
+            assertTrue(vm.openOrCreateCharacter("永"))
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.underlay.loadErrorMessage)
+            assertNull(vm.uiState.value.message)
+
+            // Reopening 4E39 while still offline retries (not permanently marked missing) and notifies again.
+            assertTrue(vm.openOrCreateCharacter("4E39"))
+            advanceUntilIdle()
+            val firstRetryErr = vm.uiState.value.underlay.loadErrorMessage
+            val firstRetryVersion = vm.uiState.value.underlay.loadErrorVersion
+            assertNotNull(firstRetryErr)
+            assertEquals(firstRetryErr, vm.uiState.value.message)
+
+            // Retrying while still offline bumps loadErrorVersion even for the identical error string.
+            vm.reloadUnderlayScan()
+            advanceUntilIdle()
+            assertEquals(firstRetryErr, vm.uiState.value.underlay.loadErrorMessage)
+            assertEquals(firstRetryErr, vm.uiState.value.message)
+            assertTrue(vm.uiState.value.underlay.loadErrorVersion > firstRetryVersion)
+
+            // Restoring network and retrying loads the underlay and clears loadErrorMessage.
+            offline = false
+            vm.clearMessage()
+            vm.reloadUnderlayScan()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.underlay.loadErrorMessage)
+            assertTrue(vm.uiState.value.underlay.isEffectivelyActive)
+            assertNotNull(vm.uiState.value.underlay.photoPath)
+
+            // Offline force-reload with an existing underlay keeps photoPath and does not bump photoVersion.
+            val loadedPhotoPath = vm.uiState.value.underlay.photoPath
+            val loadedPhotoVersion = vm.uiState.value.underlay.photoVersion
+            offline = true
+            vm.reloadUnderlayScan()
+            advanceUntilIdle()
+            assertEquals(loadedPhotoPath, vm.uiState.value.underlay.photoPath)
+            assertEquals(loadedPhotoVersion, vm.uiState.value.underlay.photoVersion)
+            assertNotNull(vm.uiState.value.underlay.loadErrorMessage)
+            assertEquals(listOf("4E39", "6C38", "4E39", "4E39", "4E39", "4E39"), requestedCodes)
+        }
+
+    @Test
+    fun `auto fetch invalid PNG decode error surfaces retryable underlay error`() =
+        runTest(testDispatcher) {
+            val strictStore = FileUnderlayStore(tempFolder.newFolder("strict-underlays"), validateImageBounds = { false })
+            val factory =
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        EditorViewModel(
+                            draftRepository = repo,
+                            gitHubRawClient =
+                                object : GitHubRawClient {
+                                    override suspend fun fetchCharacterJson(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+
+                                    override suspend fun fetchAssetPng(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubAssetFetchResult = GitHubAssetFetchResult.Found(byteArrayOf(1, 2, 3))
+                                },
+                            underlayStore = strictStore,
+                            ioDispatcher = testDispatcher,
+                        ) as T
+                }
+            val vm = ViewModelProvider(viewModelStore, factory)[EditorViewModel::class.java]
+            advanceUntilIdle()
+
+            assertTrue(vm.openOrCreateCharacter("4E39"))
+            advanceUntilIdle()
+            val errMsg = vm.uiState.value.message
+            assertNotNull(errMsg)
+            assertTrue("Expected decode error message, got $errMsg", errMsg!!.contains("Scanned PNG invalid"))
+            assertEquals(errMsg, vm.uiState.value.underlay.loadErrorMessage)
+            assertTrue(vm.uiState.value.underlay.loadErrorVersion > 0L)
+            assertNull(vm.uiState.value.underlay.photoPath)
+        }
 }
