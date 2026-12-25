@@ -3,7 +3,6 @@ package com.resomi.chareditor.data.repository
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.resomi.chareditor.data.github.OkHttpGitHubBatchPrClient
-import com.resomi.chareditor.data.local.CachedCharEntity
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.local.CleanupStatus
 import com.resomi.chareditor.data.local.PrBatchEntity
@@ -15,6 +14,9 @@ import com.resomi.chareditor.domain.model.Glyph
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.Stroke
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -93,21 +95,10 @@ class BatchPublishRepositoryTest {
     }
 
     @Test
-    fun publishReadyBatch_happyPathCreatesAtomicCommitTreeAndMarkdownPr() =
+    fun publishReadyBatch_happyPathCreatesAtomicCommitTreeAndConcisePr() =
         runTest {
             queueReadyChar("4E8C", "二")
             queueReadyChar("6C38", "永")
-            // Seed 6C38 in cached_chars so Markdown marks 6C38 as Updated and 4E8C as New.
-            db.cachedCharDao().upsertAll(
-                listOf(
-                    CachedCharEntity(
-                        code = "6C38",
-                        text = "永",
-                        gitHubBlobSha = "aaaaaaa6c38",
-                        cachedAt = 1L,
-                    ),
-                ),
-            )
 
             val masterSha = "1111111111111111111111111111111111111111"
             val baseTreeSha = "2222222222222222222222222222222222222222"
@@ -150,9 +141,17 @@ class BatchPublishRepositoryTest {
             val treeBody = reqs[4].body.readUtf8()
             assertTrue(treeBody.contains("data/4/4E8C.json"))
             assertTrue(treeBody.contains("data/6/6C38.json"))
-            val prBody = reqs[8].body.readUtf8()
-            assertTrue(prBody.contains("4E8C") && prBody.contains("New"))
-            assertTrue(prBody.contains("6C38") && prBody.contains("Updated"))
+            val commitJson = Json.parseToJsonElement(reqs[5].body.readUtf8()).jsonObject
+            assertEquals(
+                "CharEditor add/update 2 chars\n\nCharEditor v2 added/updated the following chars:\n\n二永",
+                commitJson["message"]?.jsonPrimitive?.content,
+            )
+            val prJson = Json.parseToJsonElement(reqs[8].body.readUtf8()).jsonObject
+            assertEquals("CharEditor add/update 2 chars", prJson["title"]?.jsonPrimitive?.content)
+            assertEquals(
+                "CharEditor v2 added/updated the following chars:\n\n二永",
+                prJson["body"]?.jsonPrimitive?.content,
+            )
 
             // Verify Room states: batch OPEN (#42), both drafts PR_OPEN.
             assertEquals(CharStatus.PR_OPEN, db.draftDao().getByCode("4E8C")?.status)
@@ -424,4 +423,41 @@ class BatchPublishRepositoryTest {
             assertTrue(db.prBatchDao().getBatchesByStatuses(listOf(PrBatchStatus.CREATING)).isEmpty())
             assertEquals(false, publishRepo.hasPendingReconciliation())
         }
+
+    @Test
+    fun buildPrTitleAndDescription_formatsCountAndTenCharsPerRowWithNoExtraInfo() {
+        fun sampleItems(chars: String): List<BatchPublishRepository.PreparedCharItem> =
+            chars.map { ch ->
+                BatchPublishRepository.PreparedCharItem(
+                    code = "%04X".format(ch.code),
+                    text = ch.toString(),
+                    canonicalJson = "{}",
+                    submittedSha256 = "sha",
+                )
+            }
+
+        val one = sampleItems("永")
+        assertEquals("CharEditor add/update 1 char", BatchPublishRepository.buildPrTitle(one))
+        assertEquals(
+            "CharEditor v2 added/updated the following chars:\n\n永",
+            BatchPublishRepository.buildPrDescription(one),
+        )
+
+        val ten = sampleItems("一二三四五六七八九十")
+        assertEquals("CharEditor add/update 10 chars", BatchPublishRepository.buildPrTitle(ten))
+        assertEquals(
+            "CharEditor v2 added/updated the following chars:\n\n一二三四五六七八九十",
+            BatchPublishRepository.buildPrDescription(ten),
+        )
+
+        val twentyThree = sampleItems("一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅")
+        assertEquals("CharEditor add/update 23 chars", BatchPublishRepository.buildPrTitle(twentyThree))
+        assertEquals(
+            "CharEditor v2 added/updated the following chars:\n\n" +
+                "一二三四五六七八九十\n" +
+                "甲乙丙丁戊己庚辛壬癸\n" +
+                "子丑寅",
+            BatchPublishRepository.buildPrDescription(twentyThree),
+        )
+    }
 }

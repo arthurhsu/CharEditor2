@@ -89,7 +89,6 @@ class BatchPublishRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val draftDao = database.draftDao()
-    private val cachedCharDao = database.cachedCharDao()
     private val prBatchDao = database.prBatchDao()
     private val publishMutex = Mutex()
 
@@ -243,9 +242,9 @@ class BatchPublishRepository(
                     return@withLock BatchPublishOutcome.Error("Could not allocate unique PR branch name after retries")
                 }
 
-                // Step 7: Open Pull Request against master with Markdown summary table.
+                // Step 7: Open Pull Request against master with concise summary.
                 val prTitle = buildPrTitle(batch.items)
-                val prBody = buildPrMarkdownBody(batch.items)
+                val prBody = buildPrDescription(batch.items)
                 when (val prRes = prClient.createPullRequest(token, prTitle, activeBranch, "master", prBody)) {
                     is CreatePrResult.Created -> {
                         markBatchOpenAndTransitionDrafts(
@@ -519,21 +518,14 @@ class BatchPublishRepository(
                         "Draft ${draft.text} (${draft.code}) has 0 strokes; unmark or draw strokes first",
                     )
                 }
-                val totalPoints = decoded.glyphs.sumOf { g -> g.strokes.sumOf { it.dots.size } }
                 val canonical = CharacterJsonCodec.encode(decoded)
                 val sha256 = CharacterJsonCodec.sha256Hex(canonical.toByteArray(Charsets.UTF_8))
-                val existsOnGitHub = cachedCharDao.getByCode(draft.code) != null
                 preparedItems.add(
                     PreparedCharItem(
                         code = draft.code,
                         text = draft.text,
                         canonicalJson = canonical,
                         submittedSha256 = sha256,
-                        glyphCount = decoded.glyphs.size,
-                        tagsLabel = draft.tagsCsv.ifBlank { "-" },
-                        strokeCount = totalStrokes,
-                        pointCount = totalPoints,
-                        isUpdated = existsOnGitHub,
                     ),
                 )
             }
@@ -628,17 +620,7 @@ class BatchPublishRepository(
         return "chareditor/batch-$stamp"
     }
 
-    private fun buildCommitMessage(items: List<PreparedCharItem>): String {
-        val charsPreview = items.take(8).joinToString("") { it.text }
-        val ellipsis = if (items.size > 8) "..." else ""
-        return "Add/update ${items.size} characters ($charsPreview$ellipsis)"
-    }
-
-    private fun buildPrTitle(items: List<PreparedCharItem>): String {
-        val charsPreview = items.take(10).joinToString("") { it.text }
-        val ellipsis = if (items.size > 10) "…" else ""
-        return "CharEditor2 batch (${items.size} chars): $charsPreview$ellipsis"
-    }
+    private fun buildCommitMessage(items: List<PreparedCharItem>): String = "${buildPrTitle(items)}\n\n${buildPrDescription(items)}"
 
     private sealed interface PrepareResult {
         data class Ready(
@@ -683,38 +665,26 @@ class BatchPublishRepository(
         val text: String,
         val canonicalJson: String,
         val submittedSha256: String,
-        val glyphCount: Int,
-        val tagsLabel: String,
-        val strokeCount: Int,
-        val pointCount: Int,
-        val isUpdated: Boolean,
     )
 
     companion object {
         private const val MAX_BRANCH_COLLISION_RETRIES = 3
+        private const val CHARS_PER_DESCRIPTION_ROW = 10
         private val BRANCH_TIMESTAMP_FORMAT: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC)
 
-        internal fun buildPrMarkdownBody(items: List<PreparedCharItem>): String =
+        internal fun buildPrTitle(items: List<PreparedCharItem>): String {
+            val noun = if (items.size == 1) "char" else "chars"
+            return "CharEditor add/update ${items.size} $noun"
+        }
+
+        internal fun buildPrDescription(items: List<PreparedCharItem>): String =
             buildString {
-                appendLine("Published ${items.size} character(s) from **CharEditor v2**.")
-                appendLine()
-                appendLine("| Code | Char | Glyphs | Tags | Strokes | Points | New/Updated |")
-                appendLine("|---|---|---|---|---|---|---|")
-                for (item in items) {
-                    val status = if (item.isUpdated) "Updated" else "New"
-                    val safeTags =
-                        item.tagsLabel
-                            .replace("|", "/")
-                            .replace("\r", " ")
-                            .replace("\n", " ")
-                    appendLine(
-                        "| `${item.code}` | ${item.text} | ${item.glyphCount} | $safeTags | " +
-                            "${item.strokeCount} | ${item.pointCount} | $status |",
-                    )
+                append("CharEditor v2 added/updated the following chars:\n\n")
+                items.chunked(CHARS_PER_DESCRIPTION_ROW).forEachIndexed { rowIdx, row ->
+                    if (rowIdx > 0) append('\n')
+                    row.forEach { append(it.text) }
                 }
-                appendLine()
-                appendLine("Preview site after merge: https://arthurhsu.github.io/calligraphy")
             }
     }
 }
