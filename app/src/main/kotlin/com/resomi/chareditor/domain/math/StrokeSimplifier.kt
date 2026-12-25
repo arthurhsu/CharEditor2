@@ -2,6 +2,7 @@ package com.resomi.chareditor.domain.math
 
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.domain.model.deduplicateAdjacent
+import java.util.PriorityQueue
 import kotlin.math.acos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -26,12 +27,140 @@ data class PruneCandidate(
 object StrokeSimplifier {
     const val DEFAULT_TOLERANCE: Double = 2.5
     const val DEFAULT_PREFILTER_EPSILON: Double = 0.75
+    const val DEFAULT_MIN_DRAWN_SPACING: Double = 10.0
+    const val MIN_CORNER_ARM_LENGTH: Double = 8.0
     const val MAX_STAGE1_POINTS: Int = 50
     const val DEFAULT_CORNER_ANGLE_DEGREES: Double = 60.0
     const val ERROR_SUBDIVISIONS: Int = 8
 
     private const val MIN_DOUBLING_EPSILON: Double = 0.25
     private const val MAX_RDP_EPSILON: Double = 1024.0
+
+    /**
+     * Collapses closely-spaced point clusters produced by slow finger/stylus movement in O(N log N)
+     * time while preserving endpoints, closed loops, and sharp CJK corners/hooks
+     * (`len >= [MIN_CORNER_ARM_LENGTH]` and turning angle `>= [cornerAngleDegrees]`).
+     */
+    fun decimateClosePoints(
+        rawDots: List<Pt>,
+        minDistance: Double = DEFAULT_MIN_DRAWN_SPACING,
+        cornerAngleDegrees: Double = DEFAULT_CORNER_ANGLE_DEGREES,
+    ): List<Pt> {
+        require(minDistance.isFinite() && minDistance >= 0.0) { "minDistance must be finite and >= 0" }
+        require(cornerAngleDegrees in 0.0..180.0) { "cornerAngleDegrees must be in 0..180" }
+        val clean = rawDots.deduplicateAdjacent()
+        if (clean.size <= 2 || minDistance == 0.0) return clean
+
+        val n = clean.size
+        val lastIdx = n - 1
+        val minDistSq = minDistance * minDistance
+        val prev = IntArray(n) { it - 1 }
+        val next = IntArray(n) { if (it < lastIdx) it + 1 else -1 }
+        val alive = BooleanArray(n) { true }
+        var aliveCount = n
+        val isClosedEndpoints = clean[0] == clean[lastIdx]
+
+        fun edgeDistSq(
+            u: Int,
+            v: Int,
+        ): Double {
+            val dx = (clean[v].x - clean[u].x).toDouble()
+            val dy = (clean[v].y - clean[u].y).toDouble()
+            return dx * dx + dy * dy
+        }
+
+        fun canRemoveVertex(idx: Int): Boolean {
+            if (idx <= 0 || idx >= lastIdx || !alive[idx]) return false
+            if (aliveCount <= 3 && isClosedEndpoints) return false
+            val p = prev[idx]
+            val nx = next[idx]
+            if (p == -1 || nx == -1) return false
+            return !isCornerTriplet(clean[p], clean[idx], clean[nx], cornerAngleDegrees)
+        }
+
+        val heap = PriorityQueue<EdgeEntry>(n)
+        for (i in 0 until lastIdx) {
+            val dSq = edgeDistSq(i, i + 1)
+            if (dSq < minDistSq) {
+                heap.add(EdgeEntry(i, i + 1, dSq))
+            }
+        }
+
+        while (aliveCount > 2 && heap.isNotEmpty()) {
+            val edge = heap.poll() ?: break
+            val u = edge.u
+            val v = edge.v
+            if (!alive[u] || !alive[v] || next[u] != v) continue
+
+            val canRemoveU = canRemoveVertex(u)
+            val canRemoveV = canRemoveVertex(v)
+            if (!canRemoveU && !canRemoveV) continue
+
+            val removeIdx =
+                when {
+                    canRemoveU && !canRemoveV -> u
+                    !canRemoveU -> v
+                    else -> {
+                        val pu = prev[u]
+                        val nv = next[v]
+                        val ax = clean[pu].x.toDouble()
+                        val ay = clean[pu].y.toDouble()
+                        val bx = clean[nv].x.toDouble()
+                        val by = clean[nv].y.toDouble()
+                        val dU =
+                            HitTestMath.distanceToSegmentSquared(
+                                clean[u].x.toDouble(),
+                                clean[u].y.toDouble(),
+                                ax,
+                                ay,
+                                bx,
+                                by,
+                            )
+                        val dV =
+                            HitTestMath.distanceToSegmentSquared(
+                                clean[v].x.toDouble(),
+                                clean[v].y.toDouble(),
+                                ax,
+                                ay,
+                                bx,
+                                by,
+                            )
+                        if (dU < dV) u else v
+                    }
+                }
+
+            val p = prev[removeIdx]
+            val nx = next[removeIdx]
+            alive[removeIdx] = false
+            aliveCount--
+            next[p] = nx
+            prev[nx] = p
+
+            val mergedDistSq = edgeDistSq(p, nx)
+            if (mergedDistSq < minDistSq) {
+                heap.add(EdgeEntry(p, nx, mergedDistSq))
+            }
+            // Re-enqueue adjacent short edges whose endpoint corner status may have changed.
+            val pp = prev[p]
+            if (pp != -1) {
+                val leftDistSq = edgeDistSq(pp, p)
+                if (leftDistSq < minDistSq) heap.add(EdgeEntry(pp, p, leftDistSq))
+            }
+            val nnx = next[nx]
+            if (nnx != -1) {
+                val rightDistSq = edgeDistSq(nx, nnx)
+                if (rightDistSq < minDistSq) heap.add(EdgeEntry(nx, nnx, rightDistSq))
+            }
+        }
+
+        val out = ArrayList<Pt>(aliveCount)
+        var cur = 0
+        while (cur != -1) {
+            out.add(clean[cur])
+            cur = next[cur]
+        }
+        return out.deduplicateAdjacent()
+    }
 
     fun prefilterRdp(
         rawDots: List<Pt>,
@@ -217,16 +346,36 @@ object StrokeSimplifier {
         dots: List<Pt>,
         index: Int,
         cornerAngleDegrees: Double,
+    ): Boolean = isCornerTriplet(dots[index - 1], dots[index], dots[index + 1], cornerAngleDegrees)
+
+    private fun isCornerTriplet(
+        prevPt: Pt,
+        currPt: Pt,
+        nextPt: Pt,
+        cornerAngleDegrees: Double,
     ): Boolean {
-        val v1x = (dots[index].x - dots[index - 1].x).toDouble()
-        val v1y = (dots[index].y - dots[index - 1].y).toDouble()
-        val v2x = (dots[index + 1].x - dots[index].x).toDouble()
-        val v2y = (dots[index + 1].y - dots[index].y).toDouble()
+        val v1x = (currPt.x - prevPt.x).toDouble()
+        val v1y = (currPt.y - prevPt.y).toDouble()
+        val v2x = (nextPt.x - currPt.x).toDouble()
+        val v2y = (nextPt.y - currPt.y).toDouble()
         val len1 = hypot(v1x, v1y)
         val len2 = hypot(v2x, v2y)
-        if (len1 < 1e-6 || len2 < 1e-6) return false
+        if (len1 < MIN_CORNER_ARM_LENGTH || len2 < MIN_CORNER_ARM_LENGTH) return false
         val cosTheta = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1.0, 1.0)
         return Math.toDegrees(acos(cosTheta)) >= cornerAngleDegrees
+    }
+
+    private class EdgeEntry(
+        val u: Int,
+        val v: Int,
+        val distSq: Double,
+    ) : Comparable<EdgeEntry> {
+        override fun compareTo(other: EdgeEntry): Int {
+            val cmp = distSq.compareTo(other.distSq)
+            if (cmp != 0) return cmp
+            val uCmp = u.compareTo(other.u)
+            return if (uCmp != 0) uCmp else v.compareTo(other.v)
+        }
     }
 
     private class Polyline(

@@ -272,6 +272,25 @@ class EditorViewModelTest {
             vm.redo()
             advanceUntilIdle()
             assertEquals(1, vm.uiState.value.activeGlyph.strokes.size)
+
+            // Slow finger hesitation cluster during drawing collapses cleanly instead of leaving nearby nodes.
+            val slowStroke =
+                listOf(
+                    Pt(120, 80),
+                    Pt(120, 180),
+                    Pt(122, 181),
+                    Pt(119, 182),
+                    Pt(121, 184),
+                    Pt(120, 186),
+                    Pt(120, 380),
+                )
+            vm.commitDrawnStroke(slowStroke)
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(120, 80), Pt(120, 380)),
+                vm.uiState.value.activeGlyph.strokes[1]
+                    .dots,
+            )
         }
 
     @Test

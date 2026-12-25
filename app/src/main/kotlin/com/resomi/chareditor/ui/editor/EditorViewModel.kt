@@ -1504,16 +1504,21 @@ class EditorViewModel(
         val cleanedRaw = rawDots.deduplicateAdjacent()
         if (cleanedRaw.size < 2) return
 
+        // Collapse slow-finger micro-clusters before spline fitting so hesitation does not lock
+        // excessive nearby nodes or trigger uniform-spline overshoot.
+        val decimated = StrokeSimplifier.decimateClosePoints(cleanedRaw)
+        if (decimated.size < 2) return
+
         // Cap ephemeral raw baseline to <= 50 pts FIRST so initial auto-simplify and slider scrub match 1:1.
         val rawBaseline =
-            if (cleanedRaw.size > StrokeSimplifier.MAX_STAGE1_POINTS) {
+            if (decimated.size > StrokeSimplifier.MAX_STAGE1_POINTS) {
                 StrokeSimplifier.prefilterRdp(
-                    cleanedRaw,
+                    decimated,
                     initialEpsilon = 0.25,
                     maxPoints = StrokeSimplifier.MAX_STAGE1_POINTS,
                 )
             } else {
-                cleanedRaw
+                decimated
             }
         val simplified =
             StrokeSimplifier.simplify(
