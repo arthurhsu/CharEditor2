@@ -14,6 +14,8 @@ data class UnderlayConfig(
     val photoPath: String? = null,
     val photoVersion: Long = 0L,
     val isLoadingScan: Boolean = false,
+    val loadErrorMessage: String? = null,
+    val loadErrorVersion: Long = 0L,
 ) {
     val isEffectivelyActive: Boolean
         get() = enabled && photoPath != null

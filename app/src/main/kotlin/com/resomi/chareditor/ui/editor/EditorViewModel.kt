@@ -229,6 +229,8 @@ class EditorViewModel(
                         photoPath = state.underlay.photoPath,
                         photoVersion = state.underlay.photoVersion,
                         isLoadingScan = state.underlay.isLoadingScan,
+                        loadErrorMessage = state.underlay.loadErrorMessage,
+                        loadErrorVersion = state.underlay.loadErrorVersion,
                     ),
             )
         }
@@ -295,6 +297,7 @@ class EditorViewModel(
                                             offsetX = 0f,
                                             offsetY = 0f,
                                             isLoadingScan = false,
+                                            loadErrorMessage = null,
                                         ).clamped(),
                                 message = "Loaded reference photo for $targetText ($targetCode)",
                             )
@@ -359,6 +362,7 @@ class EditorViewModel(
                                         photoPath = null,
                                         photoVersion = cur.underlay.photoVersion + 1L,
                                         isLoadingScan = false,
+                                        loadErrorMessage = null,
                                     ),
                             )
                         }
@@ -441,6 +445,7 @@ class EditorViewModel(
                                             photoPath = localFile?.absolutePath,
                                             photoVersion = cur.underlay.photoVersion + 1L,
                                             isLoadingScan = false,
+                                            loadErrorMessage = null,
                                         ),
                                 )
                             }
@@ -452,7 +457,12 @@ class EditorViewModel(
                         if (underlayOpVersion != opVersion || !cur.hasSelectedCharacter || cur.character.code != code) {
                             cur
                         } else {
-                            cur.copy(underlay = cur.underlay.copy(isLoadingScan = true))
+                            val clearStaleUnderlayError =
+                                cur.message != null && cur.message == cur.underlay.loadErrorMessage
+                            cur.copy(
+                                underlay = cur.underlay.copy(isLoadingScan = true, loadErrorMessage = null),
+                                message = if (clearStaleUnderlayError) null else cur.message,
+                            )
                         }
                     }
                     val ref = gitHubIndexRepository?.latestCommitSha ?: GitHubRawClient.DEFAULT_BRANCH
@@ -469,6 +479,7 @@ class EditorViewModel(
                     underlayMutex.withLock {
                         if (underlayOpVersion != opVersion) return@withLock
                         var statusMessage: String? = null
+                        var loadErrorMessage: String? = null
                         val savedFile =
                             when (fetchResult) {
                                 is GitHubAssetFetchResult.Found ->
@@ -485,9 +496,10 @@ class EditorViewModel(
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        if (forceRemote) {
-                                            statusMessage = "Scanned PNG invalid: ${e.message ?: "decode error"}"
-                                        }
+                                        val errorMsg =
+                                            "Scanned PNG invalid for $text ($code): ${e.message ?: "decode error"}"
+                                        statusMessage = errorMsg
+                                        loadErrorMessage = errorMsg
                                         null
                                     }
                                 GitHubAssetFetchResult.NotFound -> {
@@ -498,9 +510,9 @@ class EditorViewModel(
                                     null
                                 }
                                 is GitHubAssetFetchResult.Error -> {
-                                    if (forceRemote) {
-                                        statusMessage = "Scanned PNG load failed: ${fetchResult.message}"
-                                    }
+                                    val errorMsg = "Cannot load underlay for $text ($code): ${fetchResult.message}"
+                                    statusMessage = errorMsg
+                                    loadErrorMessage = errorMsg
                                     null
                                 }
                             }
@@ -519,12 +531,23 @@ class EditorViewModel(
                                                 offsetX = if (forceRemote) 0f else cur.underlay.offsetX,
                                                 offsetY = if (forceRemote) 0f else cur.underlay.offsetY,
                                                 isLoadingScan = false,
+                                                loadErrorMessage = null,
                                             ).clamped()
                                     } else {
+                                        val nextPhotoPath = if (forceRemote) cur.underlay.photoPath else null
+                                        val photoChanged = nextPhotoPath != cur.underlay.photoPath
                                         cur.underlay.copy(
-                                            photoPath = if (forceRemote) cur.underlay.photoPath else null,
-                                            photoVersion = cur.underlay.photoVersion + 1L,
+                                            photoPath = nextPhotoPath,
+                                            photoVersion =
+                                                if (photoChanged) cur.underlay.photoVersion + 1L else cur.underlay.photoVersion,
                                             isLoadingScan = false,
+                                            loadErrorMessage = loadErrorMessage,
+                                            loadErrorVersion =
+                                                if (loadErrorMessage != null) {
+                                                    cur.underlay.loadErrorVersion + 1L
+                                                } else {
+                                                    cur.underlay.loadErrorVersion
+                                                },
                                         )
                                     }
                                 cur.copy(
@@ -3212,7 +3235,9 @@ class EditorViewModel(
                         photoPath = null,
                         photoVersion = cur.underlay.photoVersion + 1L,
                         isLoadingScan = false,
+                        loadErrorMessage = null,
                     ),
+                message = if (cur.message != null && cur.message == cur.underlay.loadErrorMessage) null else cur.message,
                 viewport = CanvasViewport(),
             )
         }
