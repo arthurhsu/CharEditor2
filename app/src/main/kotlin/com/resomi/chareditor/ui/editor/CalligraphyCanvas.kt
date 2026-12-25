@@ -87,6 +87,7 @@ fun CalligraphyCanvas(
     hiddenStrokeIndices: Set<Int> = emptySet(),
     alwaysHighlightSelection: Boolean = false,
     onSelectStrokesByLasso: (Set<Int>, Boolean) -> Unit = { _, _ -> },
+    onCanvasGestureActiveChanged: (Boolean) -> Unit = {},
 ) {
     val latestStrokes by rememberUpdatedState(strokes)
     val latestHiddenStrokeIndices by rememberUpdatedState(hiddenStrokeIndices)
@@ -100,6 +101,7 @@ fun CalligraphyCanvas(
     val latestOnSelectStroke by rememberUpdatedState(onSelectStroke)
     val latestOnToggleStrokeSelection by rememberUpdatedState(onToggleStrokeSelection)
     val latestOnSelectStrokesByLasso by rememberUpdatedState(onSelectStrokesByLasso)
+    val latestOnCanvasGestureActiveChanged by rememberUpdatedState(onCanvasGestureActiveChanged)
     val latestOnBeginTransform by rememberUpdatedState(onBeginTransform)
     val latestOnPreviewTransform by rememberUpdatedState(onPreviewTransform)
     val latestOnCommitTransform by rememberUpdatedState(onCommitTransform)
@@ -221,6 +223,7 @@ fun CalligraphyCanvas(
                             (isMiddleMousePan || (latestSpacePanPressed && isPrimaryAllowed)) && sideAtDown > 0f
                         var isDrawing =
                             !isDesktopPan && toolAtDown == EditorTool.DRAW && isPrimaryAllowed && sideAtDown > 0f
+                        var notifiedGestureActive = false
                         var isMultiTouch = false
                         var releaseUptime = firstDown.uptimeMillis
                         var endedByRelease = false
@@ -243,6 +246,10 @@ fun CalligraphyCanvas(
                         var movedBeyondTapSlop = false
 
                         try {
+                            if (!isDesktopPan && isPrimaryAllowed && sideAtDown > 0f) {
+                                notifiedGestureActive = true
+                                latestOnCanvasGestureActiveChanged(true)
+                            }
                             if (isDesktopPan) {
                                 firstDown.consume()
                             } else if (isDrawing) {
@@ -329,6 +336,10 @@ fun CalligraphyCanvas(
                                         isDrawing = false
                                         samples.clear()
                                         inProgressDots = null
+                                    }
+                                    if (!notifiedGestureActive && sideAtDown > 0f) {
+                                        notifiedGestureActive = true
+                                        latestOnCanvasGestureActiveChanged(true)
                                     }
                                     if (isNodeDragging) {
                                         isNodeDragging = false
@@ -588,6 +599,10 @@ fun CalligraphyCanvas(
                                 }
                             }
                         } finally {
+                            if (notifiedGestureActive) {
+                                notifiedGestureActive = false
+                                latestOnCanvasGestureActiveChanged(false)
+                            }
                             inProgressDots = null
                             loupeState = null
                             activeLassoRect = null

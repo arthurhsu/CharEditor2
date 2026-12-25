@@ -1,5 +1,6 @@
 package com.resomi.chareditor.ui.editor
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,10 +48,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.resomi.chareditor.domain.model.CharStatus
+import com.resomi.chareditor.domain.model.Character
 import com.resomi.chareditor.domain.model.GlyphTag
 import com.resomi.chareditor.domain.model.Pt
 import com.resomi.chareditor.ui.browser.BrowserCallbacks
@@ -76,6 +81,37 @@ import kotlin.math.roundToInt
 
 private val COMPACT_WIDTH_BREAKPOINT = 600.dp
 private val RAIL_BUTTON_PADDING = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+private const val PALM_RELEASE_GRACE_MS = 220L
+
+/**
+ * Non-recomposing touch guard shared between [CalligraphyCanvas] and [RightStudioPanel] so active
+ * canvas gestures and a brief palm-lift grace window synchronously block accidental right-panel taps.
+ */
+private class CanvasTouchGuard {
+    private var active: Boolean = false
+    private var lastReleaseUptimeMs: Long = Long.MIN_VALUE
+
+    fun setActive(
+        isActive: Boolean,
+        uptimeMs: Long = SystemClock.uptimeMillis(),
+    ) {
+        active = isActive
+        if (!isActive) {
+            lastReleaseUptimeMs = uptimeMs
+        }
+    }
+
+    fun reset() {
+        active = false
+        lastReleaseUptimeMs = Long.MIN_VALUE
+    }
+
+    fun isBlocked(nowUptimeMs: Long): Boolean {
+        if (active) return true
+        val last = lastReleaseUptimeMs
+        return last != Long.MIN_VALUE && (nowUptimeMs - last) in 0L..PALM_RELEASE_GRACE_MS
+    }
+}
 
 /**
  * Core Tablet & Android Desktop Draw studio with Left Rail and guaranteed-square 512x512 stage.
@@ -145,6 +181,9 @@ fun EditorScreen(
     }
     var isBrowserSearchFocused by remember { mutableStateOf(false) }
     var isSpacePanPressed by remember { mutableStateOf(false) }
+    val canvasTouchGuard = remember { CanvasTouchGuard() }
+    val currentSelectedCode = if (uiState.hasSelectedCharacter) uiState.character.code else null
+    var lastObservedCharCode by rememberSaveable { mutableStateOf(currentSelectedCode) }
 
     val hasVisibleStrokes =
         uiState.hasSelectedCharacter &&
@@ -163,9 +202,51 @@ fun EditorScreen(
             hasConflictDialog ||
             isBrowserSearchFocused
 
-    LaunchedEffect(uiState.hasSelectedCharacter) {
-        if (uiState.hasSelectedCharacter) {
+    LaunchedEffect(currentSelectedCode) {
+        if (currentSelectedCode != null && currentSelectedCode != lastObservedCharCode) {
+            lastObservedCharCode = currentSelectedCode
             showOpenDialog = false
+            compactPanelOpen = false
+            if (rightPanelTab == RightPanelTab.BROWSER) {
+                rightPanelTab = RightPanelTab.INSPECT
+            }
+        } else if (currentSelectedCode == null) {
+            lastObservedCharCode = null
+        }
+    }
+
+    LaunchedEffect(uiState.hasSelectedCharacter) {
+        if (!uiState.hasSelectedCharacter) {
+            canvasTouchGuard.reset()
+        }
+    }
+
+    val leaveBrowserPanel = {
+        if (rightPanelTab == RightPanelTab.BROWSER) {
+            rightPanelTab = RightPanelTab.INSPECT
+        }
+        compactPanelOpen = false
+    }
+    val openOrCreateChar: (String) -> Boolean = { raw ->
+        val parsedCode = parseCjkCharacterInput(raw)?.let(Character::codeFor)
+        onOpenOrCreateCharacter(raw).also { accepted ->
+            if (accepted && parsedCode != null && parsedCode == currentSelectedCode) {
+                leaveBrowserPanel()
+            }
+        }
+    }
+    val loadCharFromGitHub: (String) -> Boolean = { raw ->
+        val parsedCode = parseCjkCharacterInput(raw)?.let(Character::codeFor)
+        onLoadFromGitHub(raw).also { accepted ->
+            if (accepted && parsedCode != null && parsedCode == currentSelectedCode) {
+                leaveBrowserPanel()
+            }
+        }
+    }
+    val openCharDraft: (String) -> Unit = { code ->
+        onOpenDraft(code)
+        if (code.trim().uppercase() == currentSelectedCode) {
+            leaveBrowserPanel()
         }
     }
 
@@ -291,6 +372,10 @@ fun EditorScreen(
                         onOpenNumericTransform = { showNumericTransformDialog = true },
                         onShowAllStrokes = strokeListCallbacks.onShowAllStrokes,
                         onToggleRightPanel = togglePanel,
+                        onCanvasGestureActiveChanged = { active ->
+                            canvasTouchGuard.setActive(active)
+                            if (active) leaveBrowserPanel()
+                        },
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
 
@@ -299,6 +384,7 @@ fun EditorScreen(
                         RightStudioPanel(
                             uiState = uiState,
                             activeTab = rightPanelTab,
+                            touchGuard = canvasTouchGuard,
                             onSelectTab = { rightPanelTab = it },
                             onPreviewSimplify = onPreviewSimplify,
                             onCommitSimplify = onCommitSimplify,
@@ -315,9 +401,9 @@ fun EditorScreen(
                             onDuplicateGlyph = onDuplicateGlyph,
                             onDeleteGlyph = onDeleteGlyph,
                             onToggleBackground = onTogglePreviewBackground,
-                            onOpenOrCreateCharacter = onOpenOrCreateCharacter,
-                            onLoadFromGitHub = onLoadFromGitHub,
-                            onOpenDraft = onOpenDraft,
+                            onOpenOrCreateCharacter = openOrCreateChar,
+                            onLoadFromGitHub = loadCharFromGitHub,
+                            onOpenDraft = openCharDraft,
                             onDeleteDraft = onDeleteDraft,
                             browserCallbacks = browserCallbacks,
                             strokeListCallbacks = strokeListCallbacks,
@@ -340,6 +426,7 @@ fun EditorScreen(
                         RightStudioPanel(
                             uiState = uiState,
                             activeTab = rightPanelTab,
+                            touchGuard = canvasTouchGuard,
                             onSelectTab = { rightPanelTab = it },
                             onPreviewSimplify = onPreviewSimplify,
                             onCommitSimplify = onCommitSimplify,
@@ -356,9 +443,9 @@ fun EditorScreen(
                             onDuplicateGlyph = onDuplicateGlyph,
                             onDeleteGlyph = onDeleteGlyph,
                             onToggleBackground = onTogglePreviewBackground,
-                            onOpenOrCreateCharacter = onOpenOrCreateCharacter,
-                            onLoadFromGitHub = onLoadFromGitHub,
-                            onOpenDraft = onOpenDraft,
+                            onOpenOrCreateCharacter = openOrCreateChar,
+                            onLoadFromGitHub = loadCharFromGitHub,
+                            onOpenDraft = openCharDraft,
                             onDeleteDraft = onDeleteDraft,
                             browserCallbacks = browserCallbacks,
                             strokeListCallbacks = strokeListCallbacks,
@@ -380,9 +467,9 @@ fun EditorScreen(
             drafts = uiState.drafts,
             currentCode = if (uiState.hasSelectedCharacter) uiState.character.code else null,
             isLoadingRemote = uiState.isLoadingRemote,
-            onOpenOrCreate = onOpenOrCreateCharacter,
-            onLoadFromGitHub = onLoadFromGitHub,
-            onOpenDraft = onOpenDraft,
+            onOpenOrCreate = openOrCreateChar,
+            onLoadFromGitHub = loadCharFromGitHub,
+            onOpenDraft = openCharDraft,
             onDeleteDraft = onDeleteDraft,
             onDismiss = { showOpenDialog = false },
         )
@@ -412,7 +499,7 @@ fun EditorScreen(
             readyDrafts = uiState.readyDrafts,
             publishState = uiState.publish,
             hasGitHubPat = uiState.settings.hasGitHubPat,
-            onOpenDraft = onOpenDraft,
+            onOpenDraft = openCharDraft,
             onUnmarkReady = { code -> publishQueueCallbacks.onSetDraftReady(code, false) },
             onCreatePr = publishQueueCallbacks.onCreatePr,
             onRefreshPrStatus = publishQueueCallbacks.onRefreshPrStatus,
@@ -905,6 +992,7 @@ private fun CenterCanvasStage(
     onOpenNumericTransform: () -> Unit,
     onShowAllStrokes: () -> Unit,
     onToggleRightPanel: () -> Unit,
+    onCanvasGestureActiveChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1071,6 +1159,7 @@ private fun CenterCanvasStage(
                 hiddenStrokeIndices = uiState.hiddenStrokeIndices,
                 alwaysHighlightSelection = highlightSelectionInDrawMode,
                 onSelectStrokesByLasso = onSelectStrokesByLasso,
+                onCanvasGestureActiveChanged = onCanvasGestureActiveChanged,
                 modifier = Modifier.size(stageSide),
             )
         }
@@ -1199,6 +1288,7 @@ private fun NodeEditContextBar(
 private fun RightStudioPanel(
     uiState: EditorUiState,
     activeTab: RightPanelTab,
+    touchGuard: CanvasTouchGuard,
     onSelectTab: (RightPanelTab) -> Unit,
     onPreviewSimplify: (Double) -> Unit,
     onCommitSimplify: () -> Unit,
@@ -1229,7 +1319,31 @@ private fun RightStudioPanel(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier,
+        modifier =
+            modifier.pointerInput(touchGuard) {
+                val blockedPointerIds = mutableSetOf<PointerId>()
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val blockedNow = touchGuard.isBlocked(SystemClock.uptimeMillis())
+                        for (change in event.changes) {
+                            if (blockedNow) {
+                                if (change.pressed) {
+                                    blockedPointerIds.add(change.id)
+                                } else {
+                                    blockedPointerIds.remove(change.id)
+                                }
+                                change.consume()
+                            } else if (change.id in blockedPointerIds) {
+                                change.consume()
+                                if (!change.pressed) {
+                                    blockedPointerIds.remove(change.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
         color = MaterialTheme.colorScheme.surface,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
