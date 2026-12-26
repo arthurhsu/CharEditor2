@@ -5,10 +5,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.resomi.chareditor.data.github.AnimCjkClient
 import com.resomi.chareditor.data.github.GitHubAssetFetchResult
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubRawFetchResult
+import com.resomi.chareditor.data.github.StrokeGuideFetchResult
 import com.resomi.chareditor.data.local.CharEditorDatabase
+import com.resomi.chareditor.data.local.FileStrokeGuideStore
 import com.resomi.chareditor.data.local.FileUnderlayStore
 import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.domain.math.BinaryInkMask
@@ -577,6 +580,121 @@ class UnderlayViewModelTest {
                 vm.uiState.value.activeGlyph.strokes
                     .single()
                     .dots,
+            )
+        }
+
+    @Test
+    fun `autoTraceUnderlay fetches and caches AnimCJK guide and falls back offline cleanly`() =
+        runTest(testDispatcher) {
+            val scanBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            // Closed rectangle "口" (53E3) mask.
+            val w = 160
+            val h = 160
+            val ink = BooleanArray(w * h)
+            for (x in 40..120) {
+                for (t in -3..3) {
+                    ink[(40 + t) * w + x] = true
+                    ink[(120 + t) * w + x] = true
+                }
+            }
+            for (y in 40..120) {
+                for (t in -3..3) {
+                    ink[y * w + (40 + t)] = true
+                    ink[y * w + (120 + t)] = true
+                }
+            }
+            val kouMask = BinaryInkMask(w, h, ink)
+            val kouSvg =
+                """
+                <svg viewBox="0 0 1024 1024">
+                <path clip-path="url(#c1)" d="M250 250L250 750"/>
+                <path clip-path="url(#c2)" d="M250 250L750 250L750 750"/>
+                <path clip-path="url(#c3)" d="M250 750L750 750"/>
+                </svg>
+                """.trimIndent()
+            val guideStore = FileStrokeGuideStore(tempFolder.newFolder("stroke-guides"))
+            var guideFetchCalls = 0
+            var offlineGuide = false
+
+            val factory =
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        EditorViewModel(
+                            draftRepository = repo,
+                            gitHubRawClient =
+                                object : GitHubRawClient {
+                                    override suspend fun fetchCharacterJson(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+
+                                    override suspend fun fetchAssetPng(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubAssetFetchResult = GitHubAssetFetchResult.Found(scanBytes)
+                                },
+                            underlayStore = underlayStore,
+                            animCjkClient =
+                                object : AnimCjkClient {
+                                    override suspend fun fetchStrokeGuideSvg(code: String): StrokeGuideFetchResult {
+                                        guideFetchCalls++
+                                        return if (offlineGuide) {
+                                            StrokeGuideFetchResult.Error("Offline")
+                                        } else {
+                                            StrokeGuideFetchResult.Found(kouSvg)
+                                        }
+                                    }
+                                },
+                            strokeGuideStore = guideStore,
+                            inkMaskExtractor = { kouMask },
+                            ioDispatcher = testDispatcher,
+                        ) as T
+                }
+            val vm = ViewModelProvider(viewModelStore, factory)[EditorViewModel::class.java]
+            advanceUntilIdle()
+
+            // First trace while online fetches AnimCJK guide, splits 口 into 3 strokes, and caches SVG on disk.
+            assertTrue(vm.openOrCreateCharacter("口"))
+            advanceUntilIdle()
+            vm.autoTraceUnderlay()
+            advanceUntilIdle()
+
+            assertEquals(1, guideFetchCalls)
+            assertEquals(3, vm.uiState.value.activeGlyph.strokes.size)
+            assertTrue(
+                vm.uiState.value.message
+                    .orEmpty()
+                    .contains("with stroke order"),
+            )
+            assertNotNull(guideStore.loadGuideSvg("53E3"))
+
+            // Second trace while offline uses cached SVG without hitting network again!
+            offlineGuide = true
+            vm.autoTraceUnderlay()
+            advanceUntilIdle()
+            assertEquals(1, guideFetchCalls)
+            assertEquals(3, vm.uiState.value.activeGlyph.strokes.size)
+            assertTrue(
+                vm.uiState.value.message
+                    .orEmpty()
+                    .contains("with stroke order"),
+            )
+
+            // Uncached char while offline falls back cleanly to heuristic skeletonization (no crash/failure).
+            assertTrue(vm.openOrCreateCharacter("一"))
+            advanceUntilIdle()
+            vm.autoTraceUnderlay()
+            advanceUntilIdle()
+            assertEquals(2, guideFetchCalls)
+            assertTrue(
+                vm.uiState.value.activeGlyph.strokes
+                    .isNotEmpty(),
+            )
+            assertFalse(
+                vm.uiState.value.message
+                    .orEmpty()
+                    .contains("with stroke order"),
             )
         }
 }
