@@ -240,6 +240,39 @@ class UnderlayAutoTracerTest {
     }
 
     @Test
+    fun trace_crossingWithShortProtrudingTips_preservesCollinearTopProtrusions() {
+        // Horizontal bar at y=90 crossed by a vertical stroke protruding ~9px above centerline
+        // (below the ~11.5px general spur threshold, but preserved as a collinear 4-way crossing tip).
+        val mask =
+            createMask(200, 200) { seg ->
+                seg(40.0, 90.0, 160.0, 90.0, 4.0)
+                seg(100.0, 81.0, 100.0, 150.0, 4.0)
+            }
+        val result = UnderlayAutoTracer.trace(mask)
+        assertEquals("Expected 2 crossing strokes, got ${result.strokes.size}", 2, result.strokes.size)
+        val vertical = result.strokes.firstOrNull { abs(it.dots.last().y - it.dots.first().y) > 100 }
+        assertTrue("Expected vertical stroke", vertical != null)
+        // Bar centerline is at y=90*2.56=230; protruding tip at y=81*2.56=207 must remain above y=220.
+        assertTrue(
+            "Protruding vertical top tip must not be pruned as a spur, got ${vertical!!.dots}",
+            vertical.dots.minOf { it.y } < 220,
+        )
+    }
+
+    @Test
+    fun underlayFrame_canvasToMaskIsExactInverseOfMaskToCanvas() {
+        val frame = UnderlayFrame(scale = 0.75, offsetX = 32.0, offsetY = -18.5)
+        val maskW = 240
+        val maskH = 160
+        for ((mx, my) in listOf(0.0 to 0.0, 119.5 to 79.5, 239.0 to 159.0, 42.25 to 133.75)) {
+            val canvasPt = frame.maskToCanvas(mx, my, maskW, maskH)
+            val roundTrip = frame.canvasToMask(canvasPt.x, canvasPt.y, maskW, maskH)
+            assertEquals("Round-trip X mismatch for ($mx, $my)", mx, roundTrip.x, 1e-6)
+            assertEquals("Round-trip Y mismatch for ($mx, $my)", my, roundTrip.y, 1e-6)
+        }
+    }
+
+    @Test
     fun trace_tinyMaskSmallerThan8px_doesNotThrow() {
         val ink = BooleanArray(4 * 4)
         for (x in 0..3) ink[1 * 4 + x] = true
