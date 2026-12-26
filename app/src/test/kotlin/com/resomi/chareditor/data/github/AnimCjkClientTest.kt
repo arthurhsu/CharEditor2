@@ -24,7 +24,7 @@ class AnimCjkClientTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        client = OkHttpAnimCjkClient(rawBaseUrl = server.url("/").toString())
+        client = OkHttpAnimCjkClient(rawBaseUrl = server.url("/").toString(), retryDelayMs = { 0L })
     }
 
     @After
@@ -66,4 +66,35 @@ class AnimCjkClientTest {
         assertEquals(svg, store.loadGuideSvg("5B57"))
         assertNull(store.loadGuideSvg("../5B57"))
     }
+
+    @Test
+    fun fetchStrokeGuideSvg_retriesTransient503AndSucceeds() =
+        runTest {
+            val sampleSvg = """<svg><path clip-path="url(#c1)" d="M100 500L900 500"/></svg>"""
+            // 50F9 == decimal 20729 ("價"): two transient HTTP 503s then 200.
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(sampleSvg))
+
+            val res = client.fetchStrokeGuideSvg("50F9")
+            assertEquals(StrokeGuideFetchResult.Found(sampleSvg), res)
+            assertEquals(3, server.requestCount)
+            assertEquals("/svgsZhHant/20729.svg", server.takeRequest().path)
+        }
+
+    @Test
+    fun fetchStrokeGuideSvg_exhaustsTransientRetriesAndDoesNotRetryClient400() =
+        runTest {
+            // Exhausts 1 initial + 2 retries on HTTP 503 -> returns Error("HTTP 503").
+            repeat(3) { server.enqueue(MockResponse().setResponseCode(503)) }
+            val err503 = client.fetchStrokeGuideSvg("50F9")
+            assertEquals(StrokeGuideFetchResult.Error("HTTP 503"), err503)
+            assertEquals(3, server.requestCount)
+
+            // Non-retryable HTTP 400 fails immediately without retrying.
+            server.enqueue(MockResponse().setResponseCode(400))
+            val err400 = client.fetchStrokeGuideSvg("50F9")
+            assertEquals(StrokeGuideFetchResult.Error("HTTP 400"), err400)
+            assertEquals(4, server.requestCount)
+        }
 }
