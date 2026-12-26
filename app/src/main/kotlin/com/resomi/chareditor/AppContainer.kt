@@ -7,11 +7,13 @@ import com.resomi.chareditor.data.drive.DriveRestClient
 import com.resomi.chareditor.data.drive.DriveTokenProvider
 import com.resomi.chareditor.data.drive.GmsDriveTokenProvider
 import com.resomi.chareditor.data.drive.OkHttpDriveRestClient
+import com.resomi.chareditor.data.github.AnimCjkClient
 import com.resomi.chareditor.data.github.GitHubBatchPrClient
 import com.resomi.chareditor.data.github.GitHubPatDiagnosticsClient
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubTreesClient
 import com.resomi.chareditor.data.github.GitHubZipIndexClient
+import com.resomi.chareditor.data.github.OkHttpAnimCjkClient
 import com.resomi.chareditor.data.github.OkHttpGitHubBatchPrClient
 import com.resomi.chareditor.data.github.OkHttpGitHubPatDiagnosticsClient
 import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
@@ -21,8 +23,10 @@ import com.resomi.chareditor.data.local.AppPrefsStore
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.local.DataStoreAppPrefsStore
 import com.resomi.chareditor.data.local.DataStoreGitHubPatStore
+import com.resomi.chareditor.data.local.FileStrokeGuideStore
 import com.resomi.chareditor.data.local.FileUnderlayStore
 import com.resomi.chareditor.data.local.GitHubPatStore
+import com.resomi.chareditor.data.local.StrokeGuideStore
 import com.resomi.chareditor.data.local.UnderlayStore
 import com.resomi.chareditor.data.repository.BatchPublishRepository
 import com.resomi.chareditor.data.repository.DriveSyncRepository
@@ -56,6 +60,17 @@ class AppContainer(
     val patStore: GitHubPatStore = DataStoreGitHubPatStore.create(context.applicationContext)
     val appPrefsStore: AppPrefsStore = DataStoreAppPrefsStore.create(context.applicationContext)
     val underlayStore: UnderlayStore = FileUnderlayStore.create(context.applicationContext)
+    val animCjkClient: AnimCjkClient =
+        OkHttpAnimCjkClient(
+            httpClient =
+                httpClient
+                    .newBuilder()
+                    .connectTimeout(3, TimeUnit.SECONDS)
+                    .readTimeout(4, TimeUnit.SECONDS)
+                    .callTimeout(5, TimeUnit.SECONDS)
+                    .build(),
+        )
+    val strokeGuideStore: StrokeGuideStore = FileStrokeGuideStore.create(context.applicationContext)
     val gitHubIndexRepository: GitHubIndexRepository =
         GitHubIndexRepository(
             database = database,
@@ -96,6 +111,8 @@ class AppContainer(
                     driveSyncRepository = driveSyncRepository,
                     driveTokenProvider = driveTokenProvider,
                     underlayStore = underlayStore,
+                    animCjkClient = animCjkClient,
+                    strokeGuideStore = strokeGuideStore,
                 ) as T
             }
         }

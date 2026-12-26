@@ -4,14 +4,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.resomi.chareditor.data.drive.DriveTokenProvider
 import com.resomi.chareditor.data.drive.DriveTokenResult
+import com.resomi.chareditor.data.github.AnimCjkClient
 import com.resomi.chareditor.data.github.GitHubAssetFetchResult
 import com.resomi.chareditor.data.github.GitHubPatDiagnosticsClient
 import com.resomi.chareditor.data.github.GitHubRawClient
 import com.resomi.chareditor.data.github.GitHubRawFetchResult
 import com.resomi.chareditor.data.github.OkHttpGitHubRawClient
 import com.resomi.chareditor.data.github.PatDiagnosticReport
+import com.resomi.chareditor.data.github.StrokeGuideFetchResult
 import com.resomi.chareditor.data.local.GitHubPatStore
 import com.resomi.chareditor.data.local.PatReadResult
+import com.resomi.chareditor.data.local.StrokeGuideStore
 import com.resomi.chareditor.data.local.UnderlayStore
 import com.resomi.chareditor.data.repository.BatchPublishOutcome
 import com.resomi.chareditor.data.repository.BatchPublishRepository
@@ -27,7 +30,9 @@ import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.data.repository.WordPriorityRepository
 import com.resomi.chareditor.domain.codec.CharacterJsonCodec
 import com.resomi.chareditor.domain.history.EditorSnapshot
+import com.resomi.chareditor.domain.math.AnimCjkSvgParser
 import com.resomi.chareditor.domain.math.BinaryInkMask
+import com.resomi.chareditor.domain.math.PointD
 import com.resomi.chareditor.domain.math.StrokeOrderMath
 import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.math.TransformMath
@@ -69,6 +74,8 @@ class EditorViewModel(
     private val driveSyncRepository: DriveSyncRepository? = null,
     private val driveTokenProvider: DriveTokenProvider? = null,
     private val underlayStore: UnderlayStore? = null,
+    private val animCjkClient: AnimCjkClient? = null,
+    private val strokeGuideStore: StrokeGuideStore? = null,
     private val inkMaskExtractor: (File) -> BinaryInkMask? = { UnderlayMaskExtractor.extractInkMask(it) },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
@@ -98,6 +105,9 @@ class EditorViewModel(
     private var notifyOnActiveIndexSync: Boolean = false
     private val missingRemoteScans = HashSet<String>()
     private val suppressedAutoScans = HashSet<String>()
+    private val missingStrokeGuides: MutableSet<String> =
+        java.util.concurrent.ConcurrentHashMap
+            .newKeySet()
 
     init {
         viewModelScope.launch {
@@ -376,9 +386,10 @@ class EditorViewModel(
                                 inkMaskExtractor(File(photoPath))
                             }
                         } ?: throw IllegalStateException("Could not decode underlay image")
+                    val guideMedians = loadGuideMediansBestEffort(targetCode)
                     val tracedResult =
                         withContext(ioDispatcher) {
-                            UnderlayAutoTracer.trace(mask = mask, frame = frame)
+                            UnderlayAutoTracer.trace(mask = mask, frame = frame, guideMedians = guideMedians)
                         }
                     _uiState.update { cur ->
                         nextCharacter = null
@@ -408,10 +419,11 @@ class EditorViewModel(
                             nextCharacter = built
                             val count = tracedResult.strokes.size
                             val noun = if (count == 1) "stroke" else "strokes"
+                            val suffix = if (tracedResult.usedGuide) " with stroke order" else ""
                             nextState.copy(
                                 hiddenStrokeIndices = emptySet(),
                                 underlay = nextState.underlay.copy(isAutoTracing = false),
-                                message = "Auto-traced $count $noun (Undo to revert)",
+                                message = "Auto-traced $count $noun$suffix (Undo to revert)",
                             )
                         }
                     }
@@ -440,6 +452,51 @@ class EditorViewModel(
                 }
             }
     }
+
+    private suspend fun loadGuideMediansBestEffort(code: String): List<List<PointD>>? =
+        withContext(ioDispatcher) {
+            val cachedSvg =
+                try {
+                    strokeGuideStore?.loadGuideSvg(code)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            if (!cachedSvg.isNullOrBlank()) {
+                val parsed = AnimCjkSvgParser.parseMedians(cachedSvg)
+                if (parsed.isNotEmpty()) return@withContext parsed
+            }
+            if (code in missingStrokeGuides) return@withContext null
+            val client = animCjkClient ?: return@withContext null
+            val fetchResult =
+                try {
+                    client.fetchStrokeGuideSvg(code)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@withContext null
+                }
+            when (fetchResult) {
+                is StrokeGuideFetchResult.Found -> {
+                    val parsed = AnimCjkSvgParser.parseMedians(fetchResult.svg)
+                    if (parsed.isEmpty()) return@withContext null
+                    try {
+                        strokeGuideStore?.saveGuideSvg(code, fetchResult.svg)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Best-effort disk cache; still return parsed medians.
+                    }
+                    parsed
+                }
+                StrokeGuideFetchResult.NotFound -> {
+                    missingStrokeGuides.add(code)
+                    null
+                }
+                is StrokeGuideFetchResult.Error -> null
+            }
+        }
 
     private fun cancelInFlightAutoTrace(): Long {
         autoTraceVersion++
