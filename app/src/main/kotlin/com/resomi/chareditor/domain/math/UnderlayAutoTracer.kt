@@ -119,9 +119,28 @@ object UnderlayAutoTracer {
         mask: BinaryInkMask,
         frame: UnderlayFrame = UnderlayFrame(),
         simplifyTolerance: Double = StrokeSimplifier.DEFAULT_TOLERANCE,
+        guideMedians: List<List<PointD>>? = null,
     ): AutoTraceResult {
         val graph = extractSkeletonGraph(mask, frame)
         if (graph.edges.isEmpty()) return AutoTraceResult(emptyList(), usedGuide = false)
+
+        val guidedChains =
+            if (!guideMedians.isNullOrEmpty()) {
+                GuidedStrokeTracer.traceWithGuide(graph, guideMedians)
+            } else {
+                null
+            }
+        if (guidedChains != null) {
+            val guidedStrokes =
+                fitAndNormalizeStrokes(
+                    polylines = guidedChains,
+                    simplifyTolerance = simplifyTolerance,
+                    preserveOrderAndDirection = true,
+                )
+            if (guidedStrokes.isNotEmpty()) {
+                return AutoTraceResult(strokes = guidedStrokes, usedGuide = true)
+            }
+        }
 
         val chains = resolveJunctionsHeuristic(graph)
         val strokes = fitAndNormalizeStrokes(chains, simplifyTolerance)
