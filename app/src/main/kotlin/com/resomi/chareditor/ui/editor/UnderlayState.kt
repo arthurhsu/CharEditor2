@@ -14,6 +14,7 @@ data class UnderlayConfig(
     val photoPath: String? = null,
     val photoVersion: Long = 0L,
     val isLoadingScan: Boolean = false,
+    val isAutoTracing: Boolean = false,
     val loadErrorMessage: String? = null,
     val loadErrorVersion: Long = 0L,
 ) {
@@ -44,4 +45,5 @@ data class UnderlayCallbacks(
     val onReloadScanClick: () -> Unit = {},
     val onPickPhotoClick: () -> Unit = {},
     val onClearPhoto: () -> Unit = {},
+    val onAutoTraceClick: () -> Unit = {},
 )

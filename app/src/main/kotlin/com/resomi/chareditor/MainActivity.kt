@@ -188,6 +188,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             onClearPhoto = editorViewModel::clearUnderlayPhoto,
+                            onAutoTraceClick = editorViewModel::autoTraceUnderlay,
                         ),
                     powerToolsCallbacks =
                         PowerToolsCallbacks(
