@@ -27,9 +27,12 @@ import com.resomi.chareditor.data.repository.LocalDraftRepository
 import com.resomi.chareditor.data.repository.WordPriorityRepository
 import com.resomi.chareditor.domain.codec.CharacterJsonCodec
 import com.resomi.chareditor.domain.history.EditorSnapshot
+import com.resomi.chareditor.domain.math.BinaryInkMask
 import com.resomi.chareditor.domain.math.StrokeOrderMath
 import com.resomi.chareditor.domain.math.StrokeSimplifier
 import com.resomi.chareditor.domain.math.TransformMath
+import com.resomi.chareditor.domain.math.UnderlayAutoTracer
+import com.resomi.chareditor.domain.math.UnderlayFrame
 import com.resomi.chareditor.domain.model.CharStatus
 import com.resomi.chareditor.domain.model.Character
 import com.resomi.chareditor.domain.model.Glyph
@@ -52,6 +55,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.InputStream
 
 class EditorViewModel(
@@ -65,6 +69,7 @@ class EditorViewModel(
     private val driveSyncRepository: DriveSyncRepository? = null,
     private val driveTokenProvider: DriveTokenProvider? = null,
     private val underlayStore: UnderlayStore? = null,
+    private val inkMaskExtractor: (File) -> BinaryInkMask? = { UnderlayMaskExtractor.extractInkMask(it) },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val dbMutex = Mutex()
@@ -81,11 +86,13 @@ class EditorViewModel(
     private var driveSyncJob: Job? = null
     private var foregroundSyncJob: Job? = null
     private var underlayLoadJob: Job? = null
+    private var autoTraceJob: Job? = null
     private var componentLoadJob: Job? = null
     private var pendingConflictAfterConsent: Pair<DriveConflictItem, DriveConflictChoice>? = null
     private var patTestVersion: Long = 0L
     private var navigationVersion: Long = 0L
     private var underlayOpVersion: Long = 0L
+    private var autoTraceVersion: Long = 0L
     private var componentLoadVersion: Long = 0L
     private var hasAttemptedStartupIndexSync: Boolean = false
     private var notifyOnActiveIndexSync: Boolean = false
@@ -195,12 +202,13 @@ class EditorViewModel(
     }
 
     private fun cancelInFlightUnderlayLoad(): Long {
+        cancelInFlightAutoTrace()
         underlayLoadJob?.cancel()
         underlayLoadJob = null
         val nextVersion = ++underlayOpVersion
         _uiState.update { cur ->
-            if (cur.underlay.isLoadingScan) {
-                cur.copy(underlay = cur.underlay.copy(isLoadingScan = false))
+            if (cur.underlay.isLoadingScan || cur.underlay.isAutoTracing) {
+                cur.copy(underlay = cur.underlay.copy(isLoadingScan = false, isAutoTracing = false))
             } else {
                 cur
             }
@@ -229,6 +237,7 @@ class EditorViewModel(
                         photoPath = state.underlay.photoPath,
                         photoVersion = state.underlay.photoVersion,
                         isLoadingScan = state.underlay.isLoadingScan,
+                        isAutoTracing = state.underlay.isAutoTracing,
                         loadErrorMessage = state.underlay.loadErrorMessage,
                         loadErrorVersion = state.underlay.loadErrorVersion,
                     ),
@@ -319,6 +328,131 @@ class EditorViewModel(
             text = snapshot.character.text,
             forceRemote = true,
         )
+    }
+
+    /**
+     * Automatically vectorizes the currently loaded underlay image into editable spline strokes
+     * on the active glyph in one unified Undo step.
+     */
+    fun autoTraceUnderlay() {
+        val snapshot = _uiState.value
+        val photoPath = snapshot.underlay.photoPath
+        if (!snapshot.hasSelectedCharacter ||
+            !snapshot.underlay.isEffectivelyActive ||
+            photoPath.isNullOrBlank() ||
+            snapshot.isTransientEditActive ||
+            snapshot.underlay.isLoadingScan ||
+            snapshot.underlay.isAutoTracing
+        ) {
+            return
+        }
+        val targetCode = snapshot.character.code
+        val targetGlyphIdx = snapshot.activeGlyphIndex
+        val startSnapshot = snapshot.history.current
+        val targetPhotoVersion = snapshot.underlay.photoVersion
+        val clampedUnderlay = snapshot.underlay.clamped()
+        val frame =
+            UnderlayFrame(
+                scale = clampedUnderlay.scale.toDouble(),
+                offsetX = clampedUnderlay.offsetX.toDouble(),
+                offsetY = clampedUnderlay.offsetY.toDouble(),
+            )
+        val opVersion = cancelInFlightAutoTrace()
+        _uiState.update { cur ->
+            if (!cur.hasSelectedCharacter || cur.character.code != targetCode) {
+                cur
+            } else {
+                cur.copy(underlay = cur.underlay.copy(isAutoTracing = true))
+            }
+        }
+        autoTraceJob =
+            viewModelScope.launch {
+                var nextCharacter: Character? = null
+                try {
+                    val mask =
+                        underlayMutex.withLock {
+                            if (autoTraceVersion != opVersion) return@launch
+                            withContext(ioDispatcher) {
+                                inkMaskExtractor(File(photoPath))
+                            }
+                        } ?: throw IllegalStateException("Could not decode underlay image")
+                    val tracedResult =
+                        withContext(ioDispatcher) {
+                            UnderlayAutoTracer.trace(mask = mask, frame = frame)
+                        }
+                    _uiState.update { cur ->
+                        nextCharacter = null
+                        if (autoTraceVersion != opVersion) {
+                            return@update cur
+                        }
+                        if (!cur.hasSelectedCharacter ||
+                            cur.character.code != targetCode ||
+                            cur.activeGlyphIndex != targetGlyphIdx ||
+                            cur.history.current != startSnapshot ||
+                            cur.underlay.photoVersion != targetPhotoVersion ||
+                            cur.isTransientEditActive
+                        ) {
+                            cur.copy(underlay = cur.underlay.copy(isAutoTracing = false))
+                        } else if (tracedResult.strokes.isEmpty()) {
+                            cur.copy(
+                                underlay = cur.underlay.copy(isAutoTracing = false),
+                                message = "No ink strokes detected in underlay image",
+                            )
+                        } else {
+                            val (nextState, built) =
+                                cur.withCommittedStrokes(
+                                    updatedStrokes = tracedResult.strokes,
+                                    selectedStrokeIndices = emptySet(),
+                                    selectedNodeIndex = null,
+                                )
+                            nextCharacter = built
+                            val count = tracedResult.strokes.size
+                            val noun = if (count == 1) "stroke" else "strokes"
+                            nextState.copy(
+                                hiddenStrokeIndices = emptySet(),
+                                underlay = nextState.underlay.copy(isAutoTracing = false),
+                                message = "Auto-traced $count $noun (Undo to revert)",
+                            )
+                        }
+                    }
+                    nextCharacter?.let(::persistCharacterAsync)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update { cur ->
+                        if (autoTraceVersion != opVersion) {
+                            cur
+                        } else {
+                            cur.copy(
+                                underlay = cur.underlay.copy(isAutoTracing = false),
+                                message = "Auto-trace failed: ${e.message ?: "error"}",
+                            )
+                        }
+                    }
+                } finally {
+                    _uiState.update { cur ->
+                        if (autoTraceVersion == opVersion && cur.underlay.isAutoTracing) {
+                            cur.copy(underlay = cur.underlay.copy(isAutoTracing = false))
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun cancelInFlightAutoTrace(): Long {
+        autoTraceVersion++
+        autoTraceJob?.cancel()
+        autoTraceJob = null
+        _uiState.update { cur ->
+            if (cur.underlay.isAutoTracing) {
+                cur.copy(underlay = cur.underlay.copy(isAutoTracing = false))
+            } else {
+                cur
+            }
+        }
+        return autoTraceVersion
     }
 
     fun clearUnderlayPhoto() {
@@ -611,6 +745,7 @@ class EditorViewModel(
     }
 
     fun selectGlyph(index: Int) {
+        cancelInFlightAutoTrace()
         _uiState.update { cur ->
             if (index !in cur.character.glyphs.indices || index == cur.activeGlyphIndex) return@update cur
             cur.copy(
@@ -630,6 +765,7 @@ class EditorViewModel(
     }
 
     fun addGlyph() {
+        cancelInFlightAutoTrace()
         var nextCharacter: Character? = null
         _uiState.update { cur ->
             nextCharacter = null
@@ -656,6 +792,7 @@ class EditorViewModel(
     }
 
     fun duplicateActiveGlyph() {
+        cancelInFlightAutoTrace()
         var nextCharacter: Character? = null
         _uiState.update { cur ->
             nextCharacter = null
@@ -684,6 +821,7 @@ class EditorViewModel(
     }
 
     fun deleteActiveGlyph() {
+        cancelInFlightAutoTrace()
         var nextCharacter: Character? = null
         _uiState.update { cur ->
             nextCharacter = null
@@ -1571,6 +1709,7 @@ class EditorViewModel(
     }
 
     fun undo() {
+        cancelInFlightAutoTrace()
         var target: Character? = null
         _uiState.update { cur ->
             target = null
@@ -1590,6 +1729,7 @@ class EditorViewModel(
     }
 
     fun redo() {
+        cancelInFlightAutoTrace()
         var target: Character? = null
         _uiState.update { cur ->
             target = null
@@ -3207,6 +3347,7 @@ class EditorViewModel(
         statusOverride: CharStatus? = null,
         resetToolToDraw: Boolean = false,
     ) {
+        cancelInFlightAutoTrace()
         _uiState.update { cur ->
             val entity = cur.drafts.firstOrNull { it.code == character.code }
             val isRemoteView = statusOverride == CharStatus.PUBLISHED
@@ -3235,6 +3376,7 @@ class EditorViewModel(
                         photoPath = null,
                         photoVersion = cur.underlay.photoVersion + 1L,
                         isLoadingScan = false,
+                        isAutoTracing = false,
                         loadErrorMessage = null,
                     ),
                 message = if (cur.message != null && cur.message == cur.underlay.loadErrorMessage) null else cur.message,

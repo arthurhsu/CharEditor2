@@ -408,6 +408,7 @@ fun EditorScreen(
                             activeTab = rightPanelTab,
                             touchGuard = canvasTouchGuard,
                             onSelectTab = { rightPanelTab = it },
+                            onAutoTraceUnderlay = underlayCallbacks.onAutoTraceClick,
                             onPreviewSimplify = onPreviewSimplify,
                             onCommitSimplify = onCommitSimplify,
                             onCancelSimplify = onCancelSimplify,
@@ -450,6 +451,7 @@ fun EditorScreen(
                             activeTab = rightPanelTab,
                             touchGuard = canvasTouchGuard,
                             onSelectTab = { rightPanelTab = it },
+                            onAutoTraceUnderlay = underlayCallbacks.onAutoTraceClick,
                             onPreviewSimplify = onPreviewSimplify,
                             onCommitSimplify = onCommitSimplify,
                             onCancelSimplify = onCancelSimplify,
@@ -654,6 +656,8 @@ private fun LeftStudioRail(
                 UnderlayControlsMenuContent(
                     underlay = uiState.underlay,
                     characterText = uiState.character.text,
+                    existingStrokeCount = uiState.activeGlyph.strokes.size,
+                    canAutoTrace = !uiState.isTransientEditActive,
                     callbacks = underlayCallbacks,
                     onDismiss = { underlayMenuExpanded = false },
                 )
@@ -814,9 +818,13 @@ private fun GuideCheckboxRow(
 private fun UnderlayControlsMenuContent(
     underlay: UnderlayConfig,
     characterText: String,
+    existingStrokeCount: Int,
+    canAutoTrace: Boolean,
     callbacks: UnderlayCallbacks,
     onDismiss: () -> Unit,
 ) {
+    var confirmReplaceExisting by remember(underlay.photoPath, existingStrokeCount) { mutableStateOf(false) }
+
     Column(
         modifier = Modifier.width(264.dp).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -893,6 +901,60 @@ private fun UnderlayControlsMenuContent(
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+
+        if (underlay.isEffectivelyActive) {
+            if (confirmReplaceExisting && existingStrokeCount > 0) {
+                Text(
+                    text = "Replace $existingStrokeCount existing stroke(s) with auto-traced strokes?",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            confirmReplaceExisting = false
+                            onDismiss()
+                            callbacks.onAutoTraceClick()
+                        },
+                        enabled = canAutoTrace && !underlay.isAutoTracing && !underlay.isLoadingScan,
+                        contentPadding = RAIL_BUTTON_PADDING,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Replace", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { confirmReplaceExisting = false },
+                        contentPadding = RAIL_BUTTON_PADDING,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Cancel", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+            } else {
+                Button(
+                    onClick = {
+                        if (existingStrokeCount > 0) {
+                            confirmReplaceExisting = true
+                        } else {
+                            onDismiss()
+                            callbacks.onAutoTraceClick()
+                        }
+                    },
+                    enabled = canAutoTrace && !underlay.isAutoTracing && !underlay.isLoadingScan,
+                    contentPadding = RAIL_BUTTON_PADDING,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (underlay.isAutoTracing) "Auto-Tracing..." else "Auto-Trace Strokes",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
@@ -1318,6 +1380,7 @@ private fun RightStudioPanel(
     activeTab: RightPanelTab,
     touchGuard: CanvasTouchGuard,
     onSelectTab: (RightPanelTab) -> Unit,
+    onAutoTraceUnderlay: () -> Unit,
     onPreviewSimplify: (Double) -> Unit,
     onCommitSimplify: () -> Unit,
     onCancelSimplify: () -> Unit,
@@ -1550,6 +1613,20 @@ private fun RightStudioPanel(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                if (uiState.activeGlyph.strokes.isEmpty() && uiState.underlay.isEffectivelyActive) {
+                                    Button(
+                                        onClick = onAutoTraceUnderlay,
+                                        enabled =
+                                            !isTransientPreview && !uiState.underlay.isAutoTracing && !uiState.underlay.isLoadingScan,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = if (uiState.underlay.isAutoTracing) "Auto-Tracing..." else "Auto-Trace Underlay",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
 
                             if (uiState.activeGlyph.strokes.isNotEmpty()) {

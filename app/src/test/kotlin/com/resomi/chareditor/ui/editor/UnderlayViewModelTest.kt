@@ -11,6 +11,7 @@ import com.resomi.chareditor.data.github.GitHubRawFetchResult
 import com.resomi.chareditor.data.local.CharEditorDatabase
 import com.resomi.chareditor.data.local.FileUnderlayStore
 import com.resomi.chareditor.data.repository.LocalDraftRepository
+import com.resomi.chareditor.domain.math.BinaryInkMask
 import com.resomi.chareditor.domain.model.Pt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -422,5 +423,160 @@ class UnderlayViewModelTest {
             assertEquals(errMsg, vm.uiState.value.underlay.loadErrorMessage)
             assertTrue(vm.uiState.value.underlay.loadErrorVersion > 0L)
             assertNull(vm.uiState.value.underlay.photoPath)
+        }
+
+    @Test
+    fun `autoTraceUnderlay commits traced strokes in single undo step and clears hidden indices`() =
+        runTest(testDispatcher) {
+            val scanBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            val maskW = 160
+            val maskH = 160
+            val maskInk = BooleanArray(maskW * maskH)
+            for (y in 76..84) {
+                for (x in 25..135) {
+                    maskInk[y * maskW + x] = true
+                }
+            }
+            val fakeMask = BinaryInkMask(maskW, maskH, maskInk)
+            val factory =
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        EditorViewModel(
+                            draftRepository = repo,
+                            gitHubRawClient =
+                                object : GitHubRawClient {
+                                    override suspend fun fetchCharacterJson(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+
+                                    override suspend fun fetchAssetPng(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubAssetFetchResult = GitHubAssetFetchResult.Found(scanBytes)
+                                },
+                            underlayStore = underlayStore,
+                            inkMaskExtractor = { fakeMask },
+                            ioDispatcher = testDispatcher,
+                        ) as T
+                }
+            val vm = ViewModelProvider(viewModelStore, factory)[EditorViewModel::class.java]
+            advanceUntilIdle()
+
+            assertTrue(vm.openOrCreateCharacter("一"))
+            advanceUntilIdle()
+            assertNotNull(vm.uiState.value.underlay.photoPath)
+
+            // Draw a temporary stroke and hide it so we also verify replacement + Undo + hidden reset.
+            vm.commitDrawnStroke(listOf(Pt(40, 40), Pt(120, 40)))
+            vm.toggleStrokeVisibility(0)
+            advanceUntilIdle()
+            assertEquals(setOf(0), vm.uiState.value.hiddenStrokeIndices)
+
+            vm.autoTraceUnderlay()
+            advanceUntilIdle()
+            val traced = vm.uiState.value
+            assertFalse(traced.underlay.isAutoTracing)
+            assertEquals(1, traced.activeGlyph.strokes.size)
+            assertTrue(traced.hiddenStrokeIndices.isEmpty())
+            assertTrue(traced.message.orEmpty().contains("Auto-traced 1 stroke"))
+            val tracedStroke = traced.activeGlyph.strokes.single()
+            assertTrue("Expected horizontal stroke near y=256, got ${tracedStroke.dots}", tracedStroke.dots.first().y in 240..272)
+
+            // Single Undo restores the prior stroke cleanly.
+            vm.undo()
+            advanceUntilIdle()
+            assertEquals(
+                listOf(Pt(40, 40), Pt(120, 40)),
+                vm.uiState.value.activeGlyph.strokes
+                    .single()
+                    .dots,
+            )
+        }
+
+    @Test
+    fun `autoTraceUnderlay cancels cleanly on glyph deletion and reports blank mask without mutating glyph`() =
+        runTest(testDispatcher) {
+            val scanBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            var returnBlankMask = false
+            val validMask =
+                BinaryInkMask(
+                    120,
+                    120,
+                    BooleanArray(120 * 120).apply {
+                        for (y in 56..64) {
+                            for (x in 20..100) this[y * 120 + x] = true
+                        }
+                    },
+                )
+            val factory =
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                        EditorViewModel(
+                            draftRepository = repo,
+                            gitHubRawClient =
+                                object : GitHubRawClient {
+                                    override suspend fun fetchCharacterJson(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubRawFetchResult = GitHubRawFetchResult.NotFound
+
+                                    override suspend fun fetchAssetPng(
+                                        code: String,
+                                        ref: String,
+                                    ): GitHubAssetFetchResult = GitHubAssetFetchResult.Found(scanBytes)
+                                },
+                            underlayStore = underlayStore,
+                            inkMaskExtractor = {
+                                if (returnBlankMask) BinaryInkMask(64, 64, BooleanArray(64 * 64)) else validMask
+                            },
+                            ioDispatcher = testDispatcher,
+                        ) as T
+                }
+            val vm = ViewModelProvider(viewModelStore, factory)[EditorViewModel::class.java]
+            advanceUntilIdle()
+
+            assertTrue(vm.openOrCreateCharacter("一"))
+            advanceUntilIdle()
+
+            // Create Glyph 1 with a stroke, switch back to empty Glyph 0, start trace, then delete Glyph 0.
+            vm.addGlyph()
+            vm.commitDrawnStroke(listOf(Pt(60, 80), Pt(300, 80)))
+            vm.selectGlyph(0)
+            advanceUntilIdle()
+
+            vm.autoTraceUnderlay()
+            assertTrue(vm.uiState.value.underlay.isAutoTracing)
+            vm.deleteActiveGlyph()
+            advanceUntilIdle()
+
+            // Surviving Glyph 1 (now index 0) must keep its original stroke untouched and clear isAutoTracing.
+            assertFalse(vm.uiState.value.underlay.isAutoTracing)
+            assertEquals(1, vm.uiState.value.character.glyphs.size)
+            assertEquals(
+                listOf(Pt(60, 80), Pt(300, 80)),
+                vm.uiState.value.activeGlyph.strokes
+                    .single()
+                    .dots,
+            )
+
+            // Blank mask leaves strokes intact and shows clear message.
+            returnBlankMask = true
+            vm.autoTraceUnderlay()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.underlay.isAutoTracing)
+            assertTrue(
+                vm.uiState.value.message
+                    .orEmpty()
+                    .contains("No ink strokes detected"),
+            )
+            assertEquals(
+                listOf(Pt(60, 80), Pt(300, 80)),
+                vm.uiState.value.activeGlyph.strokes
+                    .single()
+                    .dots,
+            )
         }
 }
