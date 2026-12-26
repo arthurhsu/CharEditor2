@@ -57,6 +57,30 @@ data class UnderlayFrame(
         maskWidth: Int,
         maskHeight: Int,
     ): PointD {
+        val (fitScale, dstX, dstY) = transformParams(maskWidth, maskHeight)
+        return PointD(
+            x = dstX + (mx + 0.5) * fitScale,
+            y = dstY + (my + 0.5) * fitScale,
+        )
+    }
+
+    fun canvasToMask(
+        cx: Double,
+        cy: Double,
+        maskWidth: Int,
+        maskHeight: Int,
+    ): PointD {
+        val (fitScale, dstX, dstY) = transformParams(maskWidth, maskHeight)
+        return PointD(
+            x = (cx - dstX) / fitScale - 0.5,
+            y = (cy - dstY) / fitScale - 0.5,
+        )
+    }
+
+    private fun transformParams(
+        maskWidth: Int,
+        maskHeight: Int,
+    ): Triple<Double, Double, Double> {
         val safeOffsetX = if (offsetX.isFinite()) offsetX else 0.0
         val safeOffsetY = if (offsetY.isFinite()) offsetY else 0.0
         val fitScale = fitScaleFor(maskWidth, maskHeight)
@@ -64,10 +88,7 @@ data class UnderlayFrame(
         val centerY = CanvasSpec.GRID_SIZE / 2.0 + safeOffsetY
         val dstX = centerX - (maskWidth * fitScale) / 2.0
         val dstY = centerY - (maskHeight * fitScale) / 2.0
-        return PointD(
-            x = dstX + (mx + 0.5) * fitScale,
-            y = dstY + (my + 0.5) * fitScale,
-        )
+        return Triple(fitScale, dstX, dstY)
     }
 }
 
@@ -99,12 +120,17 @@ data class AutoTraceResult(
  * 5. Calligraphy direction/order normalization + [StrokeSimplifier] cubic-spline fitting
  */
 object UnderlayAutoTracer {
+    const val AUTO_TRACE_SIMPLIFY_TOLERANCE: Double = 4.0
+
     private const val MAX_THIN_ITERATIONS = 256
     private const val MAX_TRACED_STROKES = 64
     private const val MIN_STROKE_ARC_LENGTH_CANVAS = 10.0
     private const val MIN_FALLBACK_ARC_LENGTH_CANVAS = 4.0
     private const val MIN_SPUR_LENGTH_MASK_PX = 5.0
     private const val SPUR_WIDTH_MULTIPLIER = 1.15
+    private const val COLLINEAR_CROSS_SPUR_MIN_MASK_PX = 3.0
+    private const val COLLINEAR_CROSS_SPUR_WIDTH_MULTIPLIER = 0.40
+    private const val COLLINEAR_BRANCH_MAX_DOT = -0.75
     private const val BRIDGE_CONTRACT_WIDTH_MULTIPLIER = 1.25
     private const val MIN_BRIDGE_CONTRACT_CANVAS = 14.0
     private const val JUNCTION_CONTINUITY_MAX_DOT = -0.5736 // ~125..180 deg (<= 55 deg deflection)
@@ -118,15 +144,15 @@ object UnderlayAutoTracer {
     fun trace(
         mask: BinaryInkMask,
         frame: UnderlayFrame = UnderlayFrame(),
-        simplifyTolerance: Double = StrokeSimplifier.DEFAULT_TOLERANCE,
+        simplifyTolerance: Double = AUTO_TRACE_SIMPLIFY_TOLERANCE,
         guideMedians: List<List<PointD>>? = null,
     ): AutoTraceResult {
-        val graph = extractSkeletonGraph(mask, frame)
+        val (graph, cleanedMask) = extractSkeletonGraphWithCleanMask(mask, frame)
         if (graph.edges.isEmpty()) return AutoTraceResult(emptyList(), usedGuide = false)
 
         val guidedChains =
             if (!guideMedians.isNullOrEmpty()) {
-                GuidedStrokeTracer.traceWithGuide(graph, guideMedians)
+                GuidedStrokeTracer.traceWithGuide(graph, guideMedians, mask = cleanedMask, frame = frame)
             } else {
                 null
             }
@@ -154,7 +180,12 @@ object UnderlayAutoTracer {
     fun extractSkeletonGraph(
         mask: BinaryInkMask,
         frame: UnderlayFrame = UnderlayFrame(),
-    ): SkeletonGraph {
+    ): SkeletonGraph = extractSkeletonGraphWithCleanMask(mask, frame).first
+
+    private fun extractSkeletonGraphWithCleanMask(
+        mask: BinaryInkMask,
+        frame: UnderlayFrame,
+    ): Pair<SkeletonGraph, BinaryInkMask> {
         val w = mask.width
         val h = mask.height
         val padW = w + 2
@@ -165,6 +196,7 @@ object UnderlayAutoTracer {
         val skeletonPad = zhangSuenThin(cleanedPad, padW, padH)
         cleanStairElbows(skeletonPad, padW, padH)
 
+        val cleanedMask = BinaryInkMask(w, h, unpadBorder(cleanedPad, w, h))
         val skeleton = unpadBorder(skeletonPad, w, h)
         val distTransform = unpadIntBorder(distTransformPad, w, h)
 
@@ -174,13 +206,22 @@ object UnderlayAutoTracer {
 
         val rawGraph = buildSkeletonGraph(skeleton, w, h, frame, strokeWidthCanvas)
         val minSpurCanvas = max(MIN_SPUR_LENGTH_MASK_PX, strokeWidthPx * SPUR_WIDTH_MULTIPLIER) * fitScale
+        val minCrossSpurCanvas =
+            max(COLLINEAR_CROSS_SPUR_MIN_MASK_PX, strokeWidthPx * COLLINEAR_CROSS_SPUR_WIDTH_MULTIPLIER) * fitScale
         val maxBridgeCanvas = max(MIN_BRIDGE_CONTRACT_CANVAS, strokeWidthCanvas * BRIDGE_CONTRACT_WIDTH_MULTIPLIER)
-        return pruneSpursContractBridgesAndCompact(rawGraph, minSpurCanvas, maxBridgeCanvas)
+        val prunedGraph =
+            pruneSpursContractBridgesAndCompact(
+                graph = rawGraph,
+                minSpurLengthCanvas = minSpurCanvas,
+                minCrossSpurLengthCanvas = minCrossSpurCanvas,
+                maxBridgeLengthCanvas = maxBridgeCanvas,
+            )
+        return prunedGraph to cleanedMask
     }
 
     internal fun fitAndNormalizeStrokes(
         polylines: List<List<PointD>>,
-        simplifyTolerance: Double = StrokeSimplifier.DEFAULT_TOLERANCE,
+        simplifyTolerance: Double = AUTO_TRACE_SIMPLIFY_TOLERANCE,
         preserveOrderAndDirection: Boolean = false,
     ): List<Stroke> {
         val nonEmpty =
@@ -696,6 +737,7 @@ object UnderlayAutoTracer {
     private fun pruneSpursContractBridgesAndCompact(
         graph: SkeletonGraph,
         minSpurLengthCanvas: Double,
+        minCrossSpurLengthCanvas: Double,
         maxBridgeLengthCanvas: Double,
     ): SkeletonGraph {
         val nodes = graph.nodes.toMutableList()
@@ -715,33 +757,59 @@ object UnderlayAutoTracer {
             incident[e.endNode].remove(eIdx)
         }
 
+        fun isTerminalEdge(e: SkeletonEdge): Boolean =
+            !e.isClosedLoop && (incident[e.startNode].size == 1 || incident[e.endNode].size == 1)
+
+        fun hasCollinearPartnerAtJunction(
+            spurIdx: Int,
+            junctionNode: Int,
+        ): Boolean {
+            val spur = edges[spurIdx] ?: return false
+            val spurDir = outwardUnitTangent(spur, fromStart = (spur.startNode == junctionNode)) ?: return false
+            for (otherIdx in incident[junctionNode]) {
+                if (otherIdx == spurIdx) continue
+                val other = edges[otherIdx] ?: continue
+                if (other.isClosedLoop) continue
+                // Only filter short terminal spurs; never disqualify real internal junction-to-junction edges.
+                if (isTerminalEdge(other) && polylineLength(other.points) < minSpurLengthCanvas) continue
+                val otherDir = outwardUnitTangent(other, fromStart = (other.startNode == junctionNode)) ?: continue
+                if (spurDir.x * otherDir.x + spurDir.y * otherDir.y <= COLLINEAR_BRANCH_MAX_DOT) {
+                    return true
+                }
+            }
+            return false
+        }
+
         for (eIdx in edges.indices) addEdgeIncidence(eIdx)
 
-        // Phase A: Prune short terminal spurs and merge resulting deg-2 junctions incrementally.
+        // Pre-pass: unconditionally prune tiny whiskers (< minCrossSpurLengthCanvas) and merge deg-2
+        // junctions BEFORE bridge contraction so noise spurs near T-junctions never form fake crossings.
         while (true) {
-            var bestSpurEdge = -1
-            var bestSpurLen = minSpurLengthCanvas
+            var tinySpur = -1
+            var tinyLen = minCrossSpurLengthCanvas
             for (eIdx in edges.indices) {
                 val e = edges[eIdx] ?: continue
                 if (e.isClosedLoop) continue
                 val degStart = incident[e.startNode].size
                 val degEnd = incident[e.endNode].size
-                val isSpur = (degStart == 1 && degEnd >= 3) || (degEnd == 1 && degStart >= 3)
-                if (!isSpur) continue
+                if (!((degStart == 1 && degEnd >= 3) || (degEnd == 1 && degStart >= 3))) continue
                 val len = polylineLength(e.points)
-                if (len < bestSpurLen) {
-                    bestSpurLen = len
-                    bestSpurEdge = eIdx
+                if (len < tinyLen) {
+                    tinyLen = len
+                    tinySpur = eIdx
                 }
             }
-            if (bestSpurEdge != -1) {
-                removeEdge(bestSpurEdge)
+            if (tinySpur != -1) {
+                removeEdge(tinySpur)
                 continue
             }
-
             if (mergeOneDegreeTwoNode(edges, incident)) continue
+            break
+        }
 
-            // Phase B: Contract short internal bridge between two deg >= 3 junctions (double-Y -> X).
+        // Main pass: contract double-Y bridges into true deg >= 4 crossings, then prune remaining
+        // non-crossing spurs while preserving collinear protruding crossing tips.
+        while (true) {
             var bestBridgeEdge = -1
             var bestBridgeLen = maxBridgeLengthCanvas
             for (eIdx in edges.indices) {
@@ -758,6 +826,35 @@ object UnderlayAutoTracer {
                 contractBridgeEdge(bestBridgeEdge, nodes, edges, incident)
                 continue
             }
+
+            var bestSpurEdge = -1
+            var bestSpurLen = Double.POSITIVE_INFINITY
+            for (eIdx in edges.indices) {
+                val e = edges[eIdx] ?: continue
+                if (e.isClosedLoop) continue
+                val degStart = incident[e.startNode].size
+                val degEnd = incident[e.endNode].size
+                val junctionNode =
+                    when {
+                        degStart == 1 && degEnd >= 3 -> e.endNode
+                        degEnd == 1 && degStart >= 3 -> e.startNode
+                        else -> continue
+                    }
+                val isCollinearCrossing =
+                    incident[junctionNode].size >= 4 && hasCollinearPartnerAtJunction(eIdx, junctionNode)
+                val threshold = if (isCollinearCrossing) minCrossSpurLengthCanvas else minSpurLengthCanvas
+                val len = polylineLength(e.points)
+                if (len < threshold && len < bestSpurLen) {
+                    bestSpurLen = len
+                    bestSpurEdge = eIdx
+                }
+            }
+            if (bestSpurEdge != -1) {
+                removeEdge(bestSpurEdge)
+                continue
+            }
+
+            if (mergeOneDegreeTwoNode(edges, incident)) continue
             break
         }
 
