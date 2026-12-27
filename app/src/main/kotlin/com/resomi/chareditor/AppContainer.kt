@@ -62,13 +62,7 @@ class AppContainer(
     val underlayStore: UnderlayStore = FileUnderlayStore.create(context.applicationContext)
     val animCjkClient: AnimCjkClient =
         OkHttpAnimCjkClient(
-            httpClient =
-                httpClient
-                    .newBuilder()
-                    .connectTimeout(3, TimeUnit.SECONDS)
-                    .readTimeout(4, TimeUnit.SECONDS)
-                    .callTimeout(5, TimeUnit.SECONDS)
-                    .build(),
+            httpClient = OkHttpAnimCjkClient.defaultHttpClient(httpClient),
         )
     val strokeGuideStore: StrokeGuideStore = FileStrokeGuideStore.create(context.applicationContext)
     val gitHubIndexRepository: GitHubIndexRepository =
