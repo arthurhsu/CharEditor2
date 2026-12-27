@@ -182,7 +182,6 @@ fun EditorScreen(
     var rightPanelTab by rememberSaveable {
         mutableStateOf(if (uiState.hasSelectedCharacter) RightPanelTab.INSPECT else RightPanelTab.BROWSER)
     }
-    var isBrowserSearchFocused by remember { mutableStateOf(false) }
     var isSpacePanPressed by remember { mutableStateOf(false) }
     val canvasTouchGuard = remember { CanvasTouchGuard() }
     val currentSelectedCode = if (uiState.hasSelectedCharacter) uiState.character.code else null
@@ -202,8 +201,7 @@ fun EditorScreen(
             showPublishQueueDialog ||
             numericTransformOpen ||
             componentImportOpen ||
-            hasConflictDialog ||
-            isBrowserSearchFocused
+            hasConflictDialog
 
     LaunchedEffect(currentSelectedCode) {
         if (currentSelectedCode != null && currentSelectedCode != lastObservedCharCode) {
@@ -430,7 +428,6 @@ fun EditorScreen(
                             onDeleteDraft = onDeleteDraft,
                             browserCallbacks = browserCallbacks,
                             strokeListCallbacks = strokeListCallbacks,
-                            onBrowserSearchFocusChanged = { isBrowserSearchFocused = it },
                             onImportComponent = componentImportCallbacks.onOpenDialog,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -473,7 +470,6 @@ fun EditorScreen(
                             onDeleteDraft = onDeleteDraft,
                             browserCallbacks = browserCallbacks,
                             strokeListCallbacks = strokeListCallbacks,
-                            onBrowserSearchFocusChanged = { isBrowserSearchFocused = it },
                             onImportComponent = componentImportCallbacks.onOpenDialog,
                             onImportJson = onImportJsonClick,
                             onExportJson = onExportJsonClick,
@@ -1402,7 +1398,6 @@ private fun RightStudioPanel(
     onDeleteDraft: (String) -> Unit,
     browserCallbacks: BrowserCallbacks,
     strokeListCallbacks: StrokeListCallbacks,
-    onBrowserSearchFocusChanged: (Boolean) -> Unit,
     onImportComponent: () -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
@@ -1724,7 +1719,6 @@ private fun RightStudioPanel(
                         onSyncGitHubIndex = browserCallbacks.onSyncGitHubIndex,
                         onSyncFullZipIndex = browserCallbacks.onSyncFullZipIndex,
                         onImportWordListClick = browserCallbacks.onImportWordListClick,
-                        onSearchFocusChanged = onBrowserSearchFocusChanged,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
             }
