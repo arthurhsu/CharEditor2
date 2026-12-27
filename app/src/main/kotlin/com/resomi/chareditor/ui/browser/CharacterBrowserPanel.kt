@@ -16,11 +16,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,8 +26,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.resomi.chareditor.data.local.CachedCharSummary
@@ -58,19 +54,12 @@ fun CharacterBrowserPanel(
     onDeleteDraft: (String) -> Unit,
     onSyncGitHubIndex: () -> Unit,
     onImportWordListClick: () -> Unit,
-    onSearchFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onSyncFullZipIndex: () -> Unit = {},
 ) {
     var activeTab by rememberSaveable { mutableStateOf(BrowserTab.PRIORITY) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedTagNames by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var pendingDeleteCode by rememberSaveable { mutableStateOf<String?>(null) }
-    val focusManager = LocalFocusManager.current
-
-    DisposableEffect(Unit) {
-        onDispose { onSearchFocusChanged(false) }
-    }
 
     val selectedTags =
         remember(selectedTagNames) {
@@ -105,17 +94,6 @@ fun CharacterBrowserPanel(
             )
         }
 
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            label = { Text("Search char or hex") },
-            singleLine = true,
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { onSearchFocusChanged(it.hasFocus) },
-        )
-
         if (activeTab == BrowserTab.DRAFTS || activeTab == BrowserTab.GITHUB) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -146,12 +124,11 @@ fun CharacterBrowserPanel(
             BrowserTab.PRIORITY -> {
                 val draftCodes = remember(drafts) { drafts.mapTo(HashSet(drafts.size)) { it.code } }
                 val prioritySnapshot =
-                    remember(browserState.priorities, draftCodes, browserState.cachedChars, searchQuery) {
+                    remember(browserState.priorities, draftCodes, browserState.cachedChars) {
                         BrowserFilters.computePriorityQueue(
                             priorities = browserState.priorities,
                             draftCodes = draftCodes,
                             cachedChars = browserState.cachedChars,
-                            query = searchQuery,
                         )
                     }
                 PriorityQueueTabContent(
@@ -159,23 +136,21 @@ fun CharacterBrowserPanel(
                     hasSyncedIndex = browserState.cachedChars.isNotEmpty(),
                     isSyncingIndex = browserState.isSyncingIndex,
                     currentCode = currentCode,
-                    hasSearchQuery = searchQuery.isNotBlank(),
                     onSyncGitHubIndex = onSyncGitHubIndex,
                     onImportWordListClick = onImportWordListClick,
-                    onOpenOrCreateCharacter = { code ->
-                        focusManager.clearFocus()
-                        onOpenOrCreateCharacter(code)
-                    },
+                    onOpenOrCreateCharacter = onOpenOrCreateCharacter,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
             BrowserTab.DRAFTS -> {
                 val filteredDrafts =
-                    remember(drafts, searchQuery, selectedTags) {
-                        BrowserFilters.filterDrafts(drafts, searchQuery, selectedTags)
+                    remember(drafts, selectedTags) {
+                        BrowserFilters.filterDrafts(drafts, requiredTags = selectedTags)
                     }
                 DraftsTabContent(
                     drafts = filteredDrafts,
+                    hasAnyDrafts = drafts.isNotEmpty(),
+                    hasTagFilter = selectedTags.isNotEmpty(),
                     currentCode = currentCode,
                     pendingDeleteCode = pendingDeleteCode,
                     onRequestDelete = { pendingDeleteCode = it },
@@ -184,17 +159,14 @@ fun CharacterBrowserPanel(
                         pendingDeleteCode = null
                         onDeleteDraft(code)
                     },
-                    onOpenDraft = { code ->
-                        focusManager.clearFocus()
-                        onOpenDraft(code)
-                    },
+                    onOpenDraft = onOpenDraft,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
             BrowserTab.GITHUB -> {
                 val filteredCached =
-                    remember(browserState.cachedChars, searchQuery, selectedTags) {
-                        BrowserFilters.filterCachedChars(browserState.cachedChars, searchQuery, selectedTags)
+                    remember(browserState.cachedChars, selectedTags) {
+                        BrowserFilters.filterCachedChars(browserState.cachedChars, requiredTags = selectedTags)
                     }
                 GitHubTabContent(
                     cachedChars = filteredCached,
@@ -208,7 +180,6 @@ fun CharacterBrowserPanel(
                     onSyncGitHubIndex = onSyncGitHubIndex,
                     onSyncFullZipIndex = onSyncFullZipIndex,
                     onOpenGitHubChar = { row ->
-                        focusManager.clearFocus()
                         if (row.hasJson) {
                             onLoadFromGitHub(row.code)
                         } else {
@@ -254,7 +225,6 @@ private fun PriorityQueueTabContent(
     hasSyncedIndex: Boolean,
     isSyncingIndex: Boolean,
     currentCode: String,
-    hasSearchQuery: Boolean,
     onSyncGitHubIndex: () -> Unit,
     onImportWordListClick: () -> Unit,
     onOpenOrCreateCharacter: (String) -> Boolean,
@@ -316,12 +286,10 @@ private fun PriorityQueueTabContent(
                 when {
                     !hasSyncedIndex && snapshot.totalCount == 0 ->
                         "Sync GitHub to list scanned PNGs missing JSON, or import a word.txt list."
-                    !hasSearchQuery && snapshot.totalCount > 0 ->
+                    snapshot.totalCount > 0 ->
                         "All ${snapshot.totalCount} priority characters and scanned PNGs are covered."
-                    !hasSearchQuery ->
-                        "All scanned PNG characters already have JSON or local drafts."
                     else ->
-                        "No queued characters match the current search."
+                        "All scanned PNG characters already have JSON or local drafts."
                 }
             Text(
                 text = emptyHint,
@@ -397,6 +365,8 @@ private fun PriorityCharRow(
 @Composable
 private fun DraftsTabContent(
     drafts: List<DraftEntity>,
+    hasAnyDrafts: Boolean,
+    hasTagFilter: Boolean,
     currentCode: String,
     pendingDeleteCode: String?,
     onRequestDelete: (String) -> Unit,
@@ -406,8 +376,14 @@ private fun DraftsTabContent(
     modifier: Modifier = Modifier,
 ) {
     if (drafts.isEmpty()) {
+        val emptyMsg =
+            if (hasAnyDrafts && hasTagFilter) {
+                "No local drafts match selected tags."
+            } else {
+                "No saved local drafts yet."
+            }
         Text(
-            text = "No matching local drafts.",
+            text = emptyMsg,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = modifier,
@@ -536,7 +512,7 @@ private fun GitHubTabContent(
                     hasTagFilter && indexedCount < totalCount ->
                         "No locally indexed GitHub characters match selected tags. Tap Full ZIP Sync to index all tags."
                     hasTagFilter -> "No locally indexed GitHub characters match selected tags."
-                    else -> "No GitHub characters match the current search."
+                    else -> "No GitHub characters cached yet."
                 }
             Text(
                 text = emptyMsg,
