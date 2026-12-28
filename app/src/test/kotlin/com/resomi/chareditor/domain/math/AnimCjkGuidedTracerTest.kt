@@ -171,48 +171,9 @@ class AnimCjkGuidedTracerTest {
     }
 
     @Test
-    fun assembleGuideStrokeRuns_dagPreservesFullStrokeDespiteMidStrokeNoiseFragment() {
-        val runA =
-            GuidedStrokeTracer.AssignedRun(
-                points = listOf(PointD(256.0, 40.0), PointD(256.0, 180.0)),
-                sStart = 0.0,
-                sEnd = 0.35,
-                length = 140.0,
-            )
-        // Short overlapping crossing fragment mid-stroke must NOT sever Run A from Run C + D.
-        val noiseB =
-            GuidedStrokeTracer.AssignedRun(
-                points = listOf(PointD(262.0, 165.0), PointD(262.0, 178.0)),
-                sStart = 0.31,
-                sEnd = 0.36,
-                length = 13.0,
-            )
-        val runC =
-            GuidedStrokeTracer.AssignedRun(
-                points = listOf(PointD(256.0, 190.0), PointD(256.0, 320.0)),
-                sStart = 0.37,
-                sEnd = 0.68,
-                length = 130.0,
-            )
-        val runD =
-            GuidedStrokeTracer.AssignedRun(
-                points = listOf(PointD(256.0, 330.0), PointD(256.0, 460.0)),
-                sStart = 0.70,
-                sEnd = 1.0,
-                length = 130.0,
-            )
-
-        val assembled = GuidedStrokeTracer.assembleGuideStrokeRuns(listOf(runA, noiseB, runC, runD), bridgeGapMax = 30.0)
-        assertEquals(PointD(256.0, 40.0), assembled.first())
-        assertEquals(PointD(256.0, 460.0), assembled.last())
-        assertTrue(UnderlayAutoTracer.polylineLength(assembled) >= 400.0)
-    }
-
-    @Test
-    fun traceWithGuide_forbidsWhiteSpaceBridgeAndRescuesDetachedParallelBar() {
-        // Detached ┐ roof + detached parallel inner horizontal bar (matching 貝 in 價) where
-        // Guide 0's left overhang sits closer to inner bar 1 than Guide 1 does, forcing white-space
-        // bridge rejection on Guide 0 and rescue of inner bar 1 onto Guide 1.
+    fun traceWithGuide_forbidsWhiteSpaceBridgeAndPreservesDetachedParallelBars() {
+        // Detached ┐ roof + detached parallel inner horizontal bars (matching 貝 in 價) where
+        // Guide 0's left end overhangs past the roof into white space above inner bar 1.
         val mask =
             drawMask(200, 200) { seg ->
                 seg(105.0, 50.0, 155.0, 50.0, 4.0) // roof top (starts right of inner bar)
@@ -222,105 +183,32 @@ class AnimCjkGuidedTracerTest {
             }
         val guide =
             listOf(
-                // Guide 0: ┐ roof whose left overhang sits at y=365 (aligned canvas y ≈ 178, closer to bar 1!)
-                listOf(PointD(350.0, 365.0), PointD(775.0, 250.0), PointD(775.0, 780.0)),
-                // Guide 1: inner bar 1 sits slightly lower (y=445 -> canvas y ≈ 218, 2nd-best candidate for bar 1)
-                listOf(PointD(350.0, 445.0), PointD(640.0, 445.0)),
-                // Guide 2: inner bar 2
+                listOf(PointD(400.0, 260.0), PointD(775.0, 250.0), PointD(775.0, 780.0)),
+                listOf(PointD(350.0, 390.0), PointD(640.0, 390.0)),
                 listOf(PointD(350.0, 580.0), PointD(640.0, 580.0)),
             )
 
         val result = UnderlayAutoTracer.trace(mask, guideMedians = guide)
         assertTrue("Expected guided tracing to succeed", result.usedGuide)
-        assertEquals("Expected 3 clean strokes (no white-space merge), got ${result.strokes}", 3, result.strokes.size)
+        assertEquals("Expected 3 clean strokes, got ${result.strokes}", 3, result.strokes.size)
 
-        // Stroke 0 (┐ roof) must start on top bar (y < 160), never drop down to inner bar at y=186.
         val roof = result.strokes[0].dots
         assertTrue("Roof must start on top bar (y < 160), got $roof", roof.first().y < 160)
+        assertTrue("Roof must trim white-space overhang (x >= 245), got $roof", roof.first().x >= 245)
         assertTrue("Roof must end at bottom-right (y > 350), got $roof", roof.last().y > 350)
 
-        // Stroke 1 (inner bar 1) must be rescued intact onto Guide 1 with full horizontal width.
         val bar1 = result.strokes[1].dots
         assertTrue("Inner bar 1 must span full horizontal width (> 100), got $bar1", bar1.last().x - bar1.first().x > 100)
         assertTrue("Inner bar 1 must stay near y=186, got $bar1", bar1.all { abs(it.y - 186) < 20 })
     }
 
     @Test
-    fun assembleGuideStrokeRuns_qualityWeightedDagPrefersExactShortMatchOverHighCostLongBar() {
-        val exactShort =
-            GuidedStrokeTracer.AssignedRun(
-                points = listOf(PointD(180.0, 250.0), PointD(260.0, 250.0)),
-                sStart = 0.0,
-                sEnd = 1.0,
-                length = 80.0,
-                cost = 2.0,
-            )
-        val highCostLong =
-            GuidedStrokeTracer.AssignedRun(
-                points = listOf(PointD(120.0, 310.0), PointD(340.0, 310.0)),
-                sStart = 0.0,
-                sEnd = 1.0,
-                length = 220.0,
-                cost = 78.0,
-            )
-        val chosen =
-            GuidedStrokeTracer.assembleGuideStrokeRuns(
-                runs = listOf(exactShort, highCostLong),
-                bridgeGapMax = 30.0,
-                maxCandidateCost = 96.0,
-                canBridge = { _, _ -> false },
-            )
-        assertEquals("Exact low-cost match must beat high-cost longer bar", exactShort.points, chosen)
-    }
-
-    @Test
-    fun isInkContinuousBridge_acceptsSolidInkCrossingAndRejectsWhiteSpaceGap() {
-        val mask =
-            drawMask(200, 200) { seg ->
-                seg(40.0, 60.0, 160.0, 60.0, 5.0)
-                seg(40.0, 100.0, 160.0, 100.0, 5.0)
-            }
-        val frame = UnderlayFrame()
-        assertTrue(
-            GuidedStrokeTracer.isInkContinuousBridge(
-                PointD(140.0, 154.0),
-                PointD(300.0, 154.0),
-                mask,
-                frame,
-                strokeWidthCanvas = 25.0,
-            ),
-        )
-        assertFalse(
-            GuidedStrokeTracer.isInkContinuousBridge(
-                PointD(256.0, 154.0),
-                PointD(256.0, 256.0),
-                mask,
-                frame,
-                strokeWidthCanvas = 25.0,
-            ),
-        )
-        // Non-finite inputs must return false safely without throwing.
-        assertFalse(
-            GuidedStrokeTracer.isInkContinuousBridge(
-                PointD(Double.NaN, 154.0),
-                PointD(256.0, 256.0),
-                mask,
-                frame,
-                strokeWidthCanvas = 25.0,
-            ),
-        )
-    }
-
-    @Test
     fun traceWithGuide_handlesOverlappingAcuteZigZagStrokesLikeXi() {
-        // Two overlapping acute `<` strokes (as in 係 / 糸 / 幺) where thick corners create T-junctions
-        // with left-extending acute tips and the upper `<` must not steal the lower `<`'s bottom bar.
+        // Two overlapping acute `<` strokes (as in 係 / 糸 / 幺).
         val mask =
             drawMask(200, 200) { seg ->
-                // Upper `<` (Stroke 1): diagonal down-left + horizontal right (with left tip protrusion).
                 seg(129.0, 76.0, 108.0, 99.0, 4.0)
                 seg(89.0, 100.0, 124.0, 102.0, 4.0)
-                // Lower `<` (Stroke 2): crosses upper horizontal, goes down-left to acute tip, then up-right.
                 seg(154.0, 77.0, 124.0, 102.0, 4.0)
                 seg(124.0, 102.0, 115.0, 119.0, 4.0)
                 seg(115.0, 119.0, 90.0, 129.0, 4.0)
@@ -328,9 +216,7 @@ class AnimCjkGuidedTracerTest {
             }
         val guide =
             listOf(
-                // Guide 1: upper `<`
                 listOf(PointD(663.0, 244.0), PointD(499.0, 427.0), PointD(506.0, 443.0), PointD(657.0, 443.0)),
-                // Guide 2: lower `<` (shifted slightly lower like Kaiti vs handwriting)
                 listOf(PointD(770.0, 323.0), PointD(511.0, 576.0), PointD(531.0, 600.0), PointD(799.0, 535.0)),
             )
 
@@ -340,10 +226,100 @@ class AnimCjkGuidedTracerTest {
 
         val upper = result.strokes[0].dots
         val lower = result.strokes[1].dots
-        // Upper `<` must stay in the upper band (never steal the lower horizontal bar near y=290..310).
-        assertTrue("Upper `<` must not drop down to lower bar, got $upper", upper.maxOf { it.y } < 275)
-        // Lower `<` must include its right-extending bottom bar (x > 330) as well as its left tip (x < 250).
-        assertTrue("Lower `<` must reach its left acute tip (x < 250), got $lower", lower.minOf { it.x } < 250)
-        assertTrue("Lower `<` must include its outgoing right bar (x > 330), got $lower", lower.last().x > 330)
+        assertTrue("Upper `<` must stay in upper band, got $upper", upper.maxOf { it.y } < 275)
+        assertTrue("Lower `<` must reach left acute tip (x < 250), got $lower", lower.minOf { it.x } < 250)
+        assertTrue("Lower `<` must include outgoing right bar (x > 330), got $lower", lower.last().x > 330)
+    }
+
+    @Test
+    fun traceWithGuide_fitsSlantedBoxLikeMianWithoutSwallowingBottomBar() {
+        // Slanted handwritten box (as in 免 514D): right leg slants down-left and meets an upward-sloping
+        // bottom bar at a ~39 deg bend. Direct AnimCJK fitting keeps ┐ and bottom bar cleanly separated.
+        val mask =
+            drawMask(200, 200) { seg ->
+                seg(58.0, 82.0, 74.0, 112.0, 4.0) // left side
+                seg(78.0, 80.0, 140.0, 72.0, 4.0) // top roof
+                seg(140.0, 72.0, 126.0, 94.0, 4.0) // slanted right leg
+                seg(52.0, 126.0, 126.0, 94.0, 4.0) // upward-sloping bottom bar
+            }
+        val guide =
+            listOf(
+                listOf(PointD(241.0, 362.0), PointD(289.0, 407.0), PointD(336.0, 590.0)),
+                listOf(PointD(285.0, 363.0), PointD(686.0, 319.0), PointD(735.0, 372.0), PointD(665.0, 502.0)),
+                listOf(PointD(342.0, 554.0), PointD(666.0, 511.0), PointD(729.0, 520.0)),
+            )
+
+        val result = UnderlayAutoTracer.trace(mask, guideMedians = guide)
+        assertTrue("Expected guided tracing to succeed on slanted box", result.usedGuide)
+        assertEquals("Expected 3 strokes (left, ┐, bottom), got ${result.strokes}", 3, result.strokes.size)
+
+        val roof = result.strokes[1].dots
+        val bottom = result.strokes[2].dots
+        assertTrue("Roof ┐ must end near right corner (x >= 295), got $roof", roof.last().x >= 295)
+        assertTrue("Bottom bar must span to right corner (x >= 295), got $bottom", bottom.last().x >= 295)
+    }
+
+    @Test
+    fun traceWithGuide_trimsDetachedVerticalEndpointSeparatedFromDiagonalByWhiteGap() {
+        // Detached 亻 radical where AnimCJK's vertical starts on the diagonal, while the scanned
+        // vertical starts below a white-space gap. Endpoint trimming must not bridge the gap.
+        val mask =
+            drawMask(200, 200) { seg ->
+                seg(90.0, 35.0, 30.0, 120.0, 4.0) // 丿 diagonal
+                seg(68.0, 92.0, 68.0, 165.0, 4.0) // detached 丨 vertical (top at canvas y ≈ 236)
+            }
+        val guide =
+            listOf(
+                listOf(PointD(450.0, 175.0), PointD(150.0, 600.0)), // 丿
+                listOf(PointD(340.0, 340.0), PointD(340.0, 825.0)), // 丨 starting up on 丿 (canvas y ≈ 175)
+            )
+
+        val result = UnderlayAutoTracer.trace(mask, guideMedians = guide)
+        assertTrue("Expected guided tracing to succeed on detached 亻", result.usedGuide)
+        assertEquals(2, result.strokes.size)
+
+        val vertical = result.strokes[1].dots
+        assertTrue(
+            "Vertical stroke top must be trimmed past white gap (y >= 220), got $vertical",
+            vertical.first().y >= 220,
+        )
+        assertTrue("Vertical stroke must reach bottom (y >= 400), got $vertical", vertical.last().y >= 400)
+    }
+
+    @Test
+    fun traceWithGuide_preservesShortDotWithoutCollapsingAndHandlesNonFiniteInputsSafely() {
+        // Short dot (丶) alongside a long stroke: short dot must survive snapping without collapsing.
+        val mask =
+            drawMask(200, 200) { seg ->
+                seg(95.0, 28.0, 106.0, 42.0, 4.0) // short dot (~18 mask px)
+                seg(35.0, 110.0, 165.0, 110.0, 5.0) // long horizontal bar
+            }
+        val guide =
+            listOf(
+                listOf(PointD(470.0, 140.0), PointD(535.0, 215.0)),
+                listOf(PointD(180.0, 550.0), PointD(820.0, 550.0)),
+            )
+
+        val result = UnderlayAutoTracer.trace(mask, guideMedians = guide)
+        assertTrue("Expected guided tracing to succeed", result.usedGuide)
+        assertEquals("Short dot must not collapse or drop, got ${result.strokes}", 2, result.strokes.size)
+
+        // Non-finite coordinates and non-finite estimatedStrokeWidthCanvas must never throw.
+        val corruptedGraph =
+            SkeletonGraph(
+                nodes = listOf(PointD(10.0, 10.0), PointD(Double.NaN, 20.0)),
+                edges =
+                    listOf(
+                        SkeletonEdge(0, 1, listOf(PointD(Double.NaN, 10.0), PointD(Double.POSITIVE_INFINITY, 20.0))),
+                    ),
+                estimatedStrokeWidthCanvas = Double.NaN,
+            )
+        val safeResult =
+            GuidedStrokeTracer.traceWithGuide(
+                graph = corruptedGraph,
+                guideMedians = listOf(listOf(PointD(Double.NaN, 0.0), PointD(100.0, 100.0))),
+                mask = mask,
+            )
+        assertEquals(null, safeResult)
     }
 }

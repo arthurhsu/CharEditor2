@@ -1,7 +1,9 @@
 package com.resomi.chareditor.domain.math
 
+import com.resomi.chareditor.domain.model.CanvasSpec
 import kotlin.math.abs
-import kotlin.math.acos
+import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -9,40 +11,119 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * AnimCJK template-guided stroke decomposition & ordering over a [SkeletonGraph] extracted from
- * the user's scanned handwriting underlay:
- * 1. Aligns AnimCJK reference medians (`0..1024`) to the ink skeleton's bounding box.
- * 2. Validates bidirectional coverage so divergent handwriting variants fall back to pure skeletonization.
- * 3. Splits skeleton edges only at sharp corners (>= 48 deg) into coherent atomic segments, matching
- *    each segment as a whole to ranked candidate guide strokes (never slicing straight bars in half).
- * 4. Reconstructs each reference stroke via quality-weighted, ink-continuous DAG DP (forbidding
- *    white-space bridges between detached strokes) with rejected-run rescue to next-best guides.
+ * Direct AnimCJK template-fitting tracer over a [SkeletonGraph] and cleaned [BinaryInkMask]:
+ * 1. Aligns AnimCJK reference medians (`0..1024`) to the ink skeleton's bounding box and verifies
+ *    bidirectional coverage (falling back to heuristic skeletonization on divergent glyphs).
+ * 2. Warps all guide medians coherently onto the user's scanned handwriting via a coarse-to-fine
+ *    separable Gaussian displacement grid (preserving relative radical & bar structure in O(N)).
+ * 3. Snaps each stroke locally onto its matching ink centerline (preserving sharp corners and
+ *    preventing short-stroke collapse) and trims off-ink endpoint overhangs across white gaps.
  */
 object GuidedStrokeTracer {
-    private const val RESAMPLE_STEP_CANVAS = 6.0
+    private const val GUIDE_SAMPLE_STEP_CANVAS = 8.0
+    private const val SKEL_SAMPLE_STEP_CANVAS = 4.0
+    private const val MAX_SEGMENT_SUBDIVISIONS = 256
     private const val MIN_COVERAGE_RATIO = 0.50
     private const val MATCH_RADIUS_DIAG_RATIO = 0.14
     private const val MIN_MATCH_RADIUS_CANVAS = 24.0
     private const val MAX_MATCH_RADIUS_CANVAS = 68.0
-    private const val ORIENTATION_PENALTY_CANVAS = 28.0
     private const val MIN_ASPECT_RATIO_SCALE = 0.55
     private const val MAX_ASPECT_RATIO_SCALE = 1.80
-    private const val MIN_UNMATCHED_SEGMENT_LENGTH = 10.0
-    private const val MIN_RUN_LENGTH_CANVAS = 6.0
-    private const val GAP_SCORE_PENALTY = 0.25
-    private const val CORNER_SPLIT_MIN_DEGREES = 48.0
-    private const val CORNER_WINDOW_SAMPLES = 2
-    private const val CORNER_MIN_SEPARATION_SAMPLES = 3
-    private const val MIN_SEGMENT_IN_RADIUS_RATIO = 0.50
-    private const val MIN_SEGMENT_MEAN_ALIGN = 0.45
-    private const val BRIDGE_MIN_INK_RATIO = 0.85
-    private const val BRIDGE_MIN_FORWARD_DOT = 0.20
-    private const val MAX_COST_PENALTY_FACTOR = 0.85
-    private const val MAX_RESCUE_ROUNDS = 2
+    private const val DEFAULT_STROKE_WIDTH_CANVAS = 16.0
+    private const val SHARP_CORNER_MAX_DOT = 0.80 // ~37 deg turn marks a true AnimCJK corner
+    private const val MIN_DRIFT_ALIGN = 0.45
+    private const val MIN_LOCAL_SNAP_ALIGN = 0.55
+    private const val MIN_CORNER_SNAP_ALIGN = 0.78
+    private const val LOCAL_SNAP_ORIENT_WEIGHT = 28.0
+    private const val LOCAL_SNAP_STEP_FACTOR = 0.75
+    private const val LOCAL_SNAP_PASSES = 2
+    private const val MIN_PRESERVED_LENGTH_RATIO = 0.55
+    private const val MIN_PRESERVED_STROKE_LENGTH = 10.0
+    private const val MAX_ENDPOINT_TRIM_FRACTION = 0.28
+    private const val MAX_RAY_MARCH_STEPS = 512
+    private const val GRID_DIM = 16
+    private const val GRID_CELL_SIZE = CanvasSpec.GRID_SIZE.toDouble() / GRID_DIM
+
+    private data class DriftStage(
+        val sigma: Double,
+        val radiusScale: Double,
+        val minRadius: Double,
+        val orientWeight: Double,
+        val lambda: Double,
+    )
+
+    private val DRIFT_STAGES =
+        listOf(
+            DriftStage(sigma = 110.0, radiusScale = 1.35, minRadius = 64.0, orientWeight = 32.0, lambda = 0.15),
+            DriftStage(sigma = 60.0, radiusScale = 1.00, minRadius = 46.0, orientWeight = 28.0, lambda = 0.12),
+            DriftStage(sigma = 32.0, radiusScale = 0.75, minRadius = 32.0, orientWeight = 26.0, lambda = 0.10),
+        )
+
+    private data class OrientedPoint(
+        val x: Double,
+        val y: Double,
+        val tx: Double,
+        val ty: Double,
+    )
+
+    private data class MutableGuideSample(
+        var x: Double,
+        var y: Double,
+        val isCorner: Boolean,
+        var inTx: Double = 1.0,
+        var inTy: Double = 0.0,
+        var outTx: Double = 1.0,
+        var outTy: Double = 0.0,
+    )
+
+    private data class PointMatch(
+        val target: OrientedPoint,
+        val cost: Double,
+    )
+
+    private class SpatialPointGrid(
+        points: List<OrientedPoint>,
+    ) {
+        private val buckets = Array(GRID_DIM * GRID_DIM) { ArrayList<OrientedPoint>() }
+
+        init {
+            for (p in points) {
+                buckets[cellIndex(p.x, p.y)].add(p)
+            }
+        }
+
+        fun cellCoord(v: Double): Int = floor(v / GRID_CELL_SIZE).toInt().coerceIn(0, GRID_DIM - 1)
+
+        private fun cellIndex(
+            x: Double,
+            y: Double,
+        ): Int = cellCoord(y) * GRID_DIM + cellCoord(x)
+
+        inline fun forEachNearby(
+            x: Double,
+            y: Double,
+            radius: Double,
+            action: (OrientedPoint) -> Unit,
+        ) {
+            val minCx = cellCoord(x - radius)
+            val maxCx = cellCoord(x + radius)
+            val minCy = cellCoord(y - radius)
+            val maxCy = cellCoord(y + radius)
+            for (cy in minCy..maxCy) {
+                val row = cy * GRID_DIM
+                for (cx in minCx..maxCx) {
+                    val bucket = buckets[row + cx]
+                    for (i in bucket.indices) {
+                        action(bucket[i])
+                    }
+                }
+            }
+        }
+    }
 
     /**
-     * Returns ordered, oriented polylines (in `512x512` canvas coordinates) when [guideMedians]
-     * aligns well with [graph], or `null` when the guide diverges too far from the handwriting.
+     * Returns ordered, oriented polylines (in `512x512` canvas coordinates) by coherently fitting
+     * [guideMedians] directly onto the ink centerline, or `null` when the guide diverges too far.
      */
     fun traceWithGuide(
         graph: SkeletonGraph,
@@ -50,373 +131,526 @@ object GuidedStrokeTracer {
         mask: BinaryInkMask? = null,
         frame: UnderlayFrame = UnderlayFrame(),
     ): List<List<PointD>>? {
-        val validGuide = guideMedians.filter { it.size >= 2 }
-        if (graph.edges.isEmpty() || validGuide.isEmpty()) return null
+        val cleanEdges = graph.edges.mapNotNull { sanitizePolyline(it.points) }
+        val validGuide = guideMedians.mapNotNull(::sanitizePolyline)
+        if (cleanEdges.isEmpty() || validGuide.isEmpty()) return null
 
-        val skelBox = computeBounds(graph.edges.map { it.points }) ?: return null
+        val skelBox = computeBounds(cleanEdges) ?: return null
         val guideBox = computeBounds(validGuide) ?: return null
         val alignedGuide = alignMediansToBounds(validGuide, guideBox, skelBox)
-        val sampledGuides = alignedGuide.map(::resampleWithTangents)
 
-        val sampledEdges = graph.edges.map { edge -> edge to resampleWithTangents(edge.points) }
-        val allSkelSamples = sampledEdges.flatMap { it.second.points }
-        val allGuideSamples = sampledGuides.flatMap { it.points }
-        if (allSkelSamples.isEmpty() || allGuideSamples.isEmpty()) return null
+        val skelPoints = extractOrientedCenterline(cleanEdges)
+        if (skelPoints.isEmpty()) return null
+        val skelGrid = SpatialPointGrid(skelPoints)
+
+        val guideStrokes = alignedGuide.map(::resampleGuideStrokePreservingCorners)
+        val flatSamples = guideStrokes.flatten()
+        if (flatSamples.isEmpty()) return null
+
+        val safeStrokeWidth =
+            if (graph.estimatedStrokeWidthCanvas.isFinite() && graph.estimatedStrokeWidthCanvas > 0.0) {
+                graph.estimatedStrokeWidthCanvas
+            } else {
+                DEFAULT_STROKE_WIDTH_CANVAS
+            }
 
         val glyphDiag = max(64.0, hypot(skelBox.width, skelBox.height))
         val matchRadius = (glyphDiag * MATCH_RADIUS_DIAG_RATIO).coerceIn(MIN_MATCH_RADIUS_CANVAS, MAX_MATCH_RADIUS_CANVAS)
-        val matchRadiusSq = matchRadius * matchRadius
 
-        val guideCoverage = coverageFraction(allGuideSamples, allSkelSamples, matchRadiusSq)
-        val skelCoverage = coverageFraction(allSkelSamples, allGuideSamples, matchRadiusSq)
+        val guideCoverage = guideCoverageFraction(flatSamples, skelGrid, matchRadius)
+        val skelCoverage = skelCoverageFraction(skelPoints, flatSamples, matchRadius)
         if (guideCoverage < MIN_COVERAGE_RATIO || skelCoverage < MIN_COVERAGE_RATIO) {
             return null
         }
 
-        val runsByGuide = Array(sampledGuides.size) { mutableListOf<CandidateRun>() }
-        val unmatchedRuns = mutableListOf<List<PointD>>()
+        // Stage 1: Coarse-to-fine coherent displacement grid aligning radicals & slants together.
+        for (stage in DRIFT_STAGES) {
+            for (stroke in guideStrokes) refreshTangents(stroke)
+            applyCoherentDriftStep(
+                samples = flatSamples,
+                skelGrid = skelGrid,
+                searchRadius = max(stage.minRadius, matchRadius * stage.radiusScale),
+                sigma = stage.sigma,
+                orientWeight = stage.orientWeight,
+                lambda = stage.lambda,
+            )
+        }
 
-        for ((edge, sampledEdge) in sampledEdges) {
-            if (sampledEdge.points.size < 2) continue
-            val atomicPieces = splitEdgeAtSharpCorners(edge, sampledEdge, graph.estimatedStrokeWidthCanvas)
-            for (piece in atomicPieces) {
-                val len = UnderlayAutoTracer.polylineLength(piece.points)
-                if (len < 1e-3) continue
-                val candidates = rankGuideCandidatesForSegment(piece, sampledGuides, matchRadius)
-                if (candidates.isNotEmpty()) {
-                    runsByGuide[candidates[0].guideIdx].add(
-                        CandidateRun(
-                            rawPoints = piece.points,
-                            length = len,
-                            candidates = candidates,
-                            candidateIdx = 0,
-                        ),
-                    )
-                } else if (len >= MIN_UNMATCHED_SEGMENT_LENGTH) {
-                    unmatchedRuns.add(orientCalligraphyDirection(piece.points))
-                }
+        // Stage 2: Per-stroke regularized local snapping onto the nearest matching ink centerline.
+        val localRadius = max(24.0, safeStrokeWidth * 1.45)
+        repeat(LOCAL_SNAP_PASSES) {
+            for (stroke in guideStrokes) {
+                refreshTangents(stroke)
+                snapStrokeLocally(stroke, skelGrid, localRadius)
             }
         }
 
-        val bridgeGapMax = max(graph.estimatedStrokeWidthCanvas * 3.0, matchRadius * 1.1)
-        val maxCandidateCost = matchRadius + ORIENTATION_PENALTY_CANVAS
-        val sharedJunctionRadius = max(4.0, graph.estimatedStrokeWidthCanvas * 0.45)
-        val minDirCheckGap = max(6.0, graph.estimatedStrokeWidthCanvas * 0.6)
-        val canBridgeForGuide: (Int) -> (AssignedRun, AssignedRun) -> Boolean = { guideIdx ->
-            val guide = sampledGuides[guideIdx]
-            { prev, cur ->
-                val pEnd = prev.points.last()
-                val cStart = cur.points.first()
-                val inkOk =
-                    mask == null ||
-                        isInkContinuousBridge(pEnd, cStart, mask, frame, graph.estimatedStrokeWidthCanvas)
-                inkOk && isForwardBridgeDirection(pEnd, cStart, prev.sEnd, cur.sStart, guide, minDirCheckGap)
-            }
-        }
-
-        // Rescue pass: runs rejected by a guide's ink-continuous chain (e.g. across white space)
-        // are reassigned to their next-best candidate guide stroke.
-        for (round in 0 until MAX_RESCUE_ROUNDS) {
-            val rescued = mutableListOf<Pair<Int, CandidateRun>>()
-            for (k in sampledGuides.indices) {
-                val eligible = filterEligibleRuns(runsByGuide[k])
-                if (eligible.size <= 1) continue
-                val assigned = eligible.map { it.toAssignedRun() }
-                val chosenSet =
-                    selectGuideStrokeRunIndices(
-                        runs = assigned,
-                        bridgeGapMax = bridgeGapMax,
-                        maxCandidateCost = maxCandidateCost,
-                        sharedJunctionRadius = sharedJunctionRadius,
-                        canBridgeRuns = canBridgeForGuide(k),
-                    )
-                if (chosenSet.size == eligible.size) continue
-                val kept = mutableListOf<CandidateRun>()
-                for (idx in eligible.indices) {
-                    val item = eligible[idx]
-                    if (idx in chosenSet) {
-                        kept.add(item)
-                    } else if (item.candidateIdx + 1 < item.candidates.size) {
-                        val nextIdx = item.candidateIdx + 1
-                        rescued.add(item.candidates[nextIdx].guideIdx to item.copy(candidateIdx = nextIdx))
+        // Stage 3: Trim endpoints across white-space gaps so detached strokes match actual ink tips.
+        val result =
+            guideStrokes.mapNotNull { stroke ->
+                val pts = stroke.map { PointD(it.x, it.y) }
+                val fitted =
+                    if (mask != null) {
+                        trimOffInkEndpoints(pts, mask, frame, safeStrokeWidth)
                     } else {
-                        kept.add(item)
+                        pts
                     }
-                }
-                runsByGuide[k] = kept
+                fitted.takeIf { it.size >= 2 }
             }
-            if (rescued.isEmpty()) break
-            for ((targetGuide, item) in rescued) {
-                runsByGuide[targetGuide].add(item)
-            }
-        }
-
-        val result = mutableListOf<List<PointD>>()
-        val rejectedAfterFinal = mutableListOf<CandidateRun>()
-
-        for (k in sampledGuides.indices) {
-            val eligible = filterEligibleRuns(runsByGuide[k])
-            if (eligible.isEmpty()) continue
-            val assigned = eligible.map { it.toAssignedRun() }
-            val (assembled, chosenSet) =
-                assembleWithChosenIndices(
-                    runs = assigned,
-                    bridgeGapMax = bridgeGapMax,
-                    maxCandidateCost = maxCandidateCost,
-                    sharedJunctionRadius = sharedJunctionRadius,
-                    canBridgeRuns = canBridgeForGuide(k),
-                )
-            if (assembled.size >= 2) {
-                result.add(assembled)
-            }
-            for (idx in eligible.indices) {
-                if (idx !in chosenSet) {
-                    rejectedAfterFinal.add(eligible[idx])
-                }
-            }
-        }
-
-        // Preserve any significant unmatched or rejected segment not already covered by an accepted stroke.
-        val acceptedSamples = result.flatten()
-        val overlapRadius = max(graph.estimatedStrokeWidthCanvas * 0.6, 10.0)
-        val overlapRadiusSq = overlapRadius * overlapRadius
-        val extraCandidates =
-            unmatchedRuns +
-                rejectedAfterFinal
-                    .filter { it.length >= MIN_UNMATCHED_SEGMENT_LENGTH }
-                    .map { orientCalligraphyDirection(it.rawPoints) }
-        for (extra in extraCandidates) {
-            val overlap =
-                if (acceptedSamples.isEmpty()) {
-                    0.0
-                } else {
-                    coverageFraction(extra, acceptedSamples, overlapRadiusSq)
-                }
-            if (overlap < 0.5) {
-                result.add(extra)
-            }
-        }
 
         return result.takeIf { it.isNotEmpty() }
     }
 
-    internal data class AssignedRun(
-        val points: List<PointD>,
-        val sStart: Double,
-        val sEnd: Double,
-        val length: Double,
-        val cost: Double = 0.0,
-    )
+    private fun sanitizePolyline(raw: List<PointD>): List<PointD>? {
+        if (raw.size < 2) return null
+        val out = ArrayList<PointD>(raw.size)
+        for (p in raw) {
+            if (!p.x.isFinite() || !p.y.isFinite()) continue
+            val prev = out.lastOrNull()
+            if (prev == null || hypot(p.x - prev.x, p.y - prev.y) >= 1e-3) {
+                out.add(p)
+            }
+        }
+        return out.takeIf { it.size >= 2 }
+    }
 
-    private data class GuideCandidate(
-        val guideIdx: Int,
-        val cost: Double,
-        val sStart: Double,
-        val sEnd: Double,
-        val reversed: Boolean,
-    )
+    private fun extractOrientedCenterline(edges: List<List<PointD>>): List<OrientedPoint> {
+        val out = ArrayList<OrientedPoint>(512)
+        for (edgePts in edges) {
+            val resampled = resamplePolylineUniform(edgePts, SKEL_SAMPLE_STEP_CANVAS)
+            val n = resampled.size
+            if (n < 2) continue
+            for (i in 0 until n) {
+                val prev = resampled[max(0, i - 1)]
+                val next = resampled[min(n - 1, i + 1)]
+                val dx = next.x - prev.x
+                val dy = next.y - prev.y
+                val len = hypot(dx, dy)
+                if (!len.isFinite() || len < 1e-6) continue
+                out.add(OrientedPoint(resampled[i].x, resampled[i].y, dx / len, dy / len))
+            }
+        }
+        return out
+    }
 
-    private data class CandidateRun(
-        val rawPoints: List<PointD>,
-        val length: Double,
-        val candidates: List<GuideCandidate>,
-        val candidateIdx: Int,
-    ) {
-        fun toAssignedRun(): AssignedRun {
-            val cand = candidates[candidateIdx]
-            val oriented = if (cand.reversed) rawPoints.reversed() else rawPoints
-            return AssignedRun(
-                points = oriented,
-                sStart = cand.sStart,
-                sEnd = cand.sEnd,
-                length = length,
-                cost = cand.cost,
-            )
+    private fun resampleGuideStrokePreservingCorners(poly: List<PointD>): MutableList<MutableGuideSample> {
+        val sharpVertex = BooleanArray(poly.size)
+        for (i in 1 until poly.lastIndex) {
+            val inDx = poly[i].x - poly[i - 1].x
+            val inDy = poly[i].y - poly[i - 1].y
+            val outDx = poly[i + 1].x - poly[i].x
+            val outDy = poly[i + 1].y - poly[i].y
+            val inLen = hypot(inDx, inDy)
+            val outLen = hypot(outDx, outDy)
+            if (inLen.isFinite() && outLen.isFinite() && inLen > 1e-6 && outLen > 1e-6) {
+                val dot = (inDx * outDx + inDy * outDy) / (inLen * outLen)
+                if (dot < SHARP_CORNER_MAX_DOT) {
+                    sharpVertex[i] = true
+                }
+            }
+        }
+
+        val out = ArrayList<MutableGuideSample>()
+        for (segIdx in 0 until poly.lastIndex) {
+            val a = poly[segIdx]
+            val b = poly[segIdx + 1]
+            val segLen = hypot(b.x - a.x, b.y - a.y)
+            val steps =
+                if (segLen.isFinite() && segLen > 0.0) {
+                    (segLen / GUIDE_SAMPLE_STEP_CANVAS).roundToInt().coerceIn(1, MAX_SEGMENT_SUBDIVISIONS)
+                } else {
+                    1
+                }
+            val startStep = if (segIdx == 0) 0 else 1
+            for (s in startStep..steps) {
+                val t = s.toDouble() / steps
+                out.add(
+                    MutableGuideSample(
+                        x = a.x + (b.x - a.x) * t,
+                        y = a.y + (b.y - a.y) * t,
+                        isCorner = s == steps && sharpVertex[segIdx + 1],
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    private fun refreshTangents(stroke: List<MutableGuideSample>) {
+        val n = stroke.size
+        if (n < 2) return
+        for (i in 0 until n) {
+            val cur = stroke[i]
+            val prev = stroke[max(0, i - 1)]
+            val next = stroke[min(n - 1, i + 1)]
+            val inDx = cur.x - prev.x
+            val inDy = cur.y - prev.y
+            val inLen = hypot(inDx, inDy)
+            val outDx = next.x - cur.x
+            val outDy = next.y - cur.y
+            val outLen = hypot(outDx, outDy)
+
+            if (cur.isCorner && inLen.isFinite() && outLen.isFinite() && inLen > 1e-6 && outLen > 1e-6) {
+                cur.inTx = inDx / inLen
+                cur.inTy = inDy / inLen
+                cur.outTx = outDx / outLen
+                cur.outTy = outDy / outLen
+            } else {
+                val dx = next.x - prev.x
+                val dy = next.y - prev.y
+                val len = hypot(dx, dy)
+                val tx = if (len.isFinite() && len > 1e-6) dx / len else 1.0
+                val ty = if (len.isFinite() && len > 1e-6) dy / len else 0.0
+                cur.inTx = tx
+                cur.inTy = ty
+                cur.outTx = tx
+                cur.outTy = ty
+            }
         }
     }
 
-    private fun filterEligibleRuns(runs: List<CandidateRun>): List<CandidateRun> =
-        if (runs.size <= 1) runs else runs.filter { it.length >= MIN_RUN_LENGTH_CANVAS }.ifEmpty { runs }
+    private fun sampleAlignment(
+        sample: MutableGuideSample,
+        q: OrientedPoint,
+    ): Double {
+        val dIn = abs(sample.inTx * q.tx + sample.inTy * q.ty)
+        if (!sample.isCorner) return dIn
+        val dOut = abs(sample.outTx * q.tx + sample.outTy * q.ty)
+        // Require a corner target to align well with at least one arm without accepting 45-deg noise.
+        return max(dIn, dOut)
+    }
+
+    private fun findBestAlignedPoint(
+        sample: MutableGuideSample,
+        skelGrid: SpatialPointGrid,
+        radius: Double,
+        minAlign: Double,
+        orientWeight: Double,
+    ): PointMatch? {
+        val radiusSq = radius * radius
+        var bestCost = Double.POSITIVE_INFINITY
+        var bestQ: OrientedPoint? = null
+        skelGrid.forEachNearby(sample.x, sample.y, radius) { q ->
+            val dx = q.x - sample.x
+            val dy = q.y - sample.y
+            val dSq = dx * dx + dy * dy
+            if (dSq <= radiusSq) {
+                val align = sampleAlignment(sample, q)
+                if (align >= minAlign) {
+                    val cost = sqrt(dSq) + (1.0 - align) * orientWeight
+                    if (cost < bestCost) {
+                        bestCost = cost
+                        bestQ = q
+                    }
+                }
+            }
+        }
+        return bestQ?.let { PointMatch(it, bestCost) }
+    }
 
     /**
-     * Exact O(R^2) quality-weighted DAG longest-valid-chain DP over runs sorted by [AssignedRun.sStart].
-     * Bridges cleanly across crossings while rejecting white-space jumps and stray overlaps.
+     * Evaluates a smooth coherent displacement field in O(N + GRID_DIM^2 * K) by splatting
+     * matched displacements onto a 16x16 control grid, applying separable 1D Gaussian blur, and
+     * bilinearly interpolating back to every guide sample.
      */
-    internal fun assembleGuideStrokeRuns(
-        runs: List<AssignedRun>,
-        bridgeGapMax: Double,
-        maxCandidateCost: Double = MAX_MATCH_RADIUS_CANVAS + ORIENTATION_PENALTY_CANVAS,
-        canBridge: (PointD, PointD) -> Boolean = { _, _ -> true },
-    ): List<PointD> =
-        assembleWithChosenIndices(
-            runs = runs,
-            bridgeGapMax = bridgeGapMax,
-            maxCandidateCost = maxCandidateCost,
-            sharedJunctionRadius = 0.0,
-            canBridgeRuns = { prev, cur -> canBridge(prev.points.last(), cur.points.first()) },
-        ).first
+    private fun applyCoherentDriftStep(
+        samples: List<MutableGuideSample>,
+        skelGrid: SpatialPointGrid,
+        searchRadius: Double,
+        sigma: Double,
+        orientWeight: Double,
+        lambda: Double,
+    ) {
+        val cellCount = GRID_DIM * GRID_DIM
+        val cellDx = DoubleArray(cellCount)
+        val cellDy = DoubleArray(cellCount)
+        val cellW = DoubleArray(cellCount)
+        val cellHits = IntArray(cellCount)
+        val costDenom = 2.0 * (searchRadius * 0.65) * (searchRadius * 0.65)
 
-    private fun assembleWithChosenIndices(
-        runs: List<AssignedRun>,
-        bridgeGapMax: Double,
-        maxCandidateCost: Double,
-        sharedJunctionRadius: Double,
-        canBridgeRuns: (AssignedRun, AssignedRun) -> Boolean,
-    ): Pair<List<PointD>, Set<Int>> {
-        if (runs.isEmpty()) return emptyList<PointD>() to emptySet()
-        if (runs.size == 1) return runs[0].points to setOf(0)
-        val chosen = selectGuideStrokeRunIndices(runs, bridgeGapMax, maxCandidateCost, sharedJunctionRadius, canBridgeRuns)
-        val ordered =
-            chosen
-                .map { runs[it] }
-                .sortedWith(compareBy<AssignedRun> { it.sStart }.thenBy { it.sEnd })
-        return stitchOrderedRuns(ordered) to chosen
+        for (s in samples) {
+            if (s.isCorner) continue
+            val match = findBestAlignedPoint(s, skelGrid, searchRadius, MIN_DRIFT_ALIGN, orientWeight) ?: continue
+            val w = exp(-(match.cost * match.cost) / costDenom)
+            val idx = skelGrid.cellCoord(s.y) * GRID_DIM + skelGrid.cellCoord(s.x)
+            cellDx[idx] += w * (match.target.x - s.x)
+            cellDy[idx] += w * (match.target.y - s.y)
+            cellW[idx] += w
+            cellHits[idx]++
+        }
+
+        // Normalize per-cell so dense radicals do not overpower sparse adjacent radicals.
+        for (i in 0 until cellCount) {
+            val hits = cellHits[i]
+            if (hits > 1) {
+                cellDx[i] /= hits
+                cellDy[i] /= hits
+                cellW[i] /= hits
+            }
+        }
+
+        val sigmaCells = max(0.5, sigma / GRID_CELL_SIZE)
+        val blurDx = separableGaussianBlur(cellDx, sigmaCells)
+        val blurDy = separableGaussianBlur(cellDy, sigmaCells)
+        val blurW = separableGaussianBlur(cellW, sigmaCells)
+
+        val fieldDx = DoubleArray(cellCount)
+        val fieldDy = DoubleArray(cellCount)
+        for (i in 0 until cellCount) {
+            if (blurW[i] > 1e-6) {
+                val denom = blurW[i] + lambda
+                fieldDx[i] = blurDx[i] / denom
+                fieldDy[i] = blurDy[i] / denom
+            }
+        }
+
+        for (s in samples) {
+            val gx = (s.x / GRID_CELL_SIZE - 0.5).coerceIn(0.0, (GRID_DIM - 1).toDouble())
+            val gy = (s.y / GRID_CELL_SIZE - 0.5).coerceIn(0.0, (GRID_DIM - 1).toDouble())
+            val x0 = floor(gx).toInt().coerceIn(0, GRID_DIM - 2)
+            val y0 = floor(gy).toInt().coerceIn(0, GRID_DIM - 2)
+            val fx = (gx - x0).coerceIn(0.0, 1.0)
+            val fy = (gy - y0).coerceIn(0.0, 1.0)
+
+            val i00 = y0 * GRID_DIM + x0
+            val i10 = i00 + 1
+            val i01 = i00 + GRID_DIM
+            val i11 = i01 + 1
+
+            val w00 = (1.0 - fx) * (1.0 - fy)
+            val w10 = fx * (1.0 - fy)
+            val w01 = (1.0 - fx) * fy
+            val w11 = fx * fy
+
+            s.x += w00 * fieldDx[i00] + w10 * fieldDx[i10] + w01 * fieldDx[i01] + w11 * fieldDx[i11]
+            s.y += w00 * fieldDy[i00] + w10 * fieldDy[i10] + w01 * fieldDy[i01] + w11 * fieldDy[i11]
+        }
     }
 
-    private fun selectGuideStrokeRunIndices(
-        runs: List<AssignedRun>,
-        bridgeGapMax: Double,
-        maxCandidateCost: Double,
-        sharedJunctionRadius: Double,
-        canBridgeRuns: (AssignedRun, AssignedRun) -> Boolean,
-    ): Set<Int> {
-        if (runs.isEmpty()) return emptySet()
-        if (runs.size == 1) return setOf(0)
+    private fun separableGaussianBlur(
+        src: DoubleArray,
+        sigmaCells: Double,
+    ): DoubleArray {
+        val halfKernel = min(GRID_DIM - 1, max(1, (sigmaCells * 2.5).roundToInt()))
+        val kernel = DoubleArray(halfKernel * 2 + 1)
+        val twoSigmaSq = 2.0 * sigmaCells * sigmaCells
+        for (k in -halfKernel..halfKernel) {
+            kernel[k + halfKernel] = exp(-(k * k) / twoSigmaSq)
+        }
 
-        val indexed = runs.indices.sortedWith(compareBy<Int> { runs[it].sStart }.thenBy { runs[it].sEnd })
-        val count = indexed.size
-        val safeMaxCost = max(1.0, maxCandidateCost)
-        val runScore =
-            DoubleArray(count) { idx ->
-                val r = runs[indexed[idx]]
-                val penalty = (r.cost / safeMaxCost).coerceIn(0.0, MAX_COST_PENALTY_FACTOR)
-                r.length * (1.0 - penalty)
+        val tmp = DoubleArray(GRID_DIM * GRID_DIM)
+        for (y in 0 until GRID_DIM) {
+            val row = y * GRID_DIM
+            for (x in 0 until GRID_DIM) {
+                var sum = 0.0
+                for (k in -halfKernel..halfKernel) {
+                    val nx = x + k
+                    if (nx in 0 until GRID_DIM) {
+                        sum += src[row + nx] * kernel[k + halfKernel]
+                    }
+                }
+                tmp[row + x] = sum
             }
-        val bestScore = runScore.copyOf()
-        val prevIdx = IntArray(count) { -1 }
-        val maxGap = bridgeGapMax * 1.5
+        }
 
-        for (j in 0 until count) {
-            val cur = runs[indexed[j]]
-            for (i in 0 until j) {
-                val prev = runs[indexed[i]]
-                if (cur.sEnd <= prev.sEnd + 0.01) continue
-                val isSharedAcuteCorner =
-                    sharedJunctionRadius > 0.0 && isSharedAcuteCornerPair(prev, cur, sharedJunctionRadius)
-                if (!isSharedAcuteCorner && cur.sStart < prev.sEnd - 0.15) continue
-                val pEnd = prev.points.last()
-                val cStart = cur.points.first()
-                val rawGap = hypot(cStart.x - pEnd.x, cStart.y - pEnd.y)
-                if (rawGap > maxGap) continue
-                if (!canBridgeRuns(prev, cur)) continue
-                val gapPenalty = if (isSharedAcuteCorner) 0.0 else rawGap * GAP_SCORE_PENALTY
-                val candidateScore = bestScore[i] + runScore[j] - gapPenalty
-                if (candidateScore > bestScore[j]) {
-                    bestScore[j] = candidateScore
-                    prevIdx[j] = i
+        val dst = DoubleArray(GRID_DIM * GRID_DIM)
+        for (y in 0 until GRID_DIM) {
+            val row = y * GRID_DIM
+            for (x in 0 until GRID_DIM) {
+                var sum = 0.0
+                for (k in -halfKernel..halfKernel) {
+                    val ny = y + k
+                    if (ny in 0 until GRID_DIM) {
+                        sum += tmp[ny * GRID_DIM + x] * kernel[k + halfKernel]
+                    }
+                }
+                dst[row + x] = sum
+            }
+        }
+        return dst
+    }
+
+    private fun snapStrokeLocally(
+        stroke: List<MutableGuideSample>,
+        skelGrid: SpatialPointGrid,
+        radius: Double,
+    ) {
+        val n = stroke.size
+        if (n < 2) return
+        val dx = DoubleArray(n)
+        val dy = DoubleArray(n)
+        val matched = BooleanArray(n)
+
+        for (i in 0 until n) {
+            val s = stroke[i]
+            val minAlign = if (s.isCorner) MIN_CORNER_SNAP_ALIGN else MIN_LOCAL_SNAP_ALIGN
+            val match = findBestAlignedPoint(s, skelGrid, radius, minAlign, LOCAL_SNAP_ORIENT_WEIGHT)
+            if (match != null) {
+                dx[i] = match.target.x - s.x
+                dy[i] = match.target.y - s.y
+                matched[i] = true
+            }
+        }
+
+        // Interpolate unmatched runs (e.g. crossings or sharp corners) from adjacent matched samples
+        // so unmatched points never pinch the stroke back off the ink.
+        var anyMatched = false
+        for (i in 0 until n) {
+            if (matched[i]) {
+                anyMatched = true
+                continue
+            }
+            var left = i - 1
+            while (left >= 0 && !matched[left]) left--
+            var right = i + 1
+            while (right < n && !matched[right]) right++
+            when {
+                left >= 0 && right < n -> {
+                    val t = (i - left).toDouble() / (right - left)
+                    dx[i] = dx[left] + (dx[right] - dx[left]) * t
+                    dy[i] = dy[left] + (dy[right] - dy[left]) * t
+                }
+                left >= 0 -> {
+                    dx[i] = dx[left]
+                    dy[i] = dy[left]
+                }
+                right < n -> {
+                    dx[i] = dx[right]
+                    dy[i] = dy[right]
                 }
             }
         }
+        if (!anyMatched) return
 
-        var bestEnd = 0
-        for (i in 1 until count) {
-            if (bestScore[i] > bestScore[bestEnd]) bestEnd = i
-        }
-
-        val chosen = LinkedHashSet<Int>()
-        var cursor = bestEnd
-        while (cursor != -1) {
-            chosen.add(indexed[cursor])
-            cursor = prevIdx[cursor]
-        }
-        return chosen
-    }
-
-    private fun isSharedAcuteCornerPair(
-        prev: AssignedRun,
-        cur: AssignedRun,
-        sharedJunctionRadius: Double,
-    ): Boolean {
-        val sharesStart =
-            hypot(
-                prev.points.first().x - cur.points.first().x,
-                prev.points.first().y - cur.points.first().y,
-            ) <= sharedJunctionRadius
-        if (sharesStart) return true
-        return hypot(
-            prev.points.last().x - cur.points.last().x,
-            prev.points.last().y - cur.points.last().y,
-        ) <= sharedJunctionRadius
-    }
-
-    private fun isForwardBridgeDirection(
-        pEnd: PointD,
-        cStart: PointD,
-        prevSEnd: Double,
-        curSStart: Double,
-        guide: SampledPolyline,
-        minCheckGap: Double,
-    ): Boolean {
-        val dx = cStart.x - pEnd.x
-        val dy = cStart.y - pEnd.y
-        val dist = hypot(dx, dy)
-        if (!dist.isFinite()) return false
-        if (dist <= minCheckGap) return true
-        val ux = dx / dist
-        val uy = dy / dist
-        val tPrev = guideSegmentTangentAtParam(guide, prevSEnd, favorOutgoing = false)
-        val tMid = guideSegmentTangentAtParam(guide, (prevSEnd + curSStart) * 0.5, favorOutgoing = true)
-        val tCur = guideSegmentTangentAtParam(guide, curSStart, favorOutgoing = true)
-        val dotPrev = ux * tPrev.x + uy * tPrev.y
-        val dotMid = ux * tMid.x + uy * tMid.y
-        val dotCur = ux * tCur.x + uy * tCur.y
-        return max(dotPrev, max(dotMid, dotCur)) >= BRIDGE_MIN_FORWARD_DOT
-    }
-
-    private fun guideSegmentTangentAtParam(
-        guide: SampledPolyline,
-        param: Double,
-        favorOutgoing: Boolean,
-    ): PointD {
-        val pts = guide.points
-        val params = guide.params
-        if (pts.size < 2 || params.size < 2) return PointD(1.0, 0.0)
-        val clamped = param.coerceIn(0.0, 1.0)
-        var segIdx = 0
-        for (i in 0 until pts.lastIndex) {
-            val lo = params[i]
-            val hi = params[i + 1]
-            if (clamped >= lo && clamped <= hi) {
-                segIdx = i
-                if (!favorOutgoing) break
-            } else if (clamped > hi) {
-                segIdx = i
+        // Smooth displacements along stroke arc length while preserving sharp corners.
+        repeat(2) {
+            val nextDx = dx.copyOf()
+            val nextDy = dy.copyOf()
+            for (i in 1 until n - 1) {
+                if (stroke[i].isCorner && matched[i]) continue
+                nextDx[i] = 0.25 * dx[i - 1] + 0.5 * dx[i] + 0.25 * dx[i + 1]
+                nextDy[i] = 0.25 * dy[i - 1] + 0.5 * dy[i] + 0.25 * dy[i + 1]
             }
+            nextDx.copyInto(dx)
+            nextDy.copyInto(dy)
         }
-        val dx = pts[segIdx + 1].x - pts[segIdx].x
-        val dy = pts[segIdx + 1].y - pts[segIdx].y
-        val len = hypot(dx, dy)
-        return if (len > 1e-6) PointD(dx / len, dy / len) else guide.tangents[segIdx]
-    }
 
-    private fun stitchOrderedRuns(ordered: List<AssignedRun>): List<PointD> {
-        val assembled = mutableListOf<PointD>()
-        for (run in ordered) {
-            val pts = run.points
-            if (assembled.isEmpty()) {
-                assembled.addAll(pts)
-            } else {
-                val gap = hypot(pts.first().x - assembled.last().x, pts.first().y - assembled.last().y)
-                val startIdx = if (gap < 1.5 && pts.size > 1) 1 else 0
-                for (pIdx in startIdx until pts.size) {
-                    assembled.add(pts[pIdx])
+        val preLen = strokeArcLength(stroke)
+        var postLen = 0.0
+        for (i in 0 until n - 1) {
+            val ax = stroke[i].x + dx[i] * LOCAL_SNAP_STEP_FACTOR
+            val ay = stroke[i].y + dy[i] * LOCAL_SNAP_STEP_FACTOR
+            val bx = stroke[i + 1].x + dx[i + 1] * LOCAL_SNAP_STEP_FACTOR
+            val by = stroke[i + 1].y + dy[i + 1] * LOCAL_SNAP_STEP_FACTOR
+            postLen += hypot(bx - ax, by - ay)
+        }
+
+        // Guard short strokes/dots against collapsing onto a single skeleton point.
+        val minAllowedLen = max(preLen * MIN_PRESERVED_LENGTH_RATIO, MIN_PRESERVED_STROKE_LENGTH)
+        if (preLen >= MIN_PRESERVED_STROKE_LENGTH && postLen < minAllowedLen) {
+            var sumDx = 0.0
+            var sumDy = 0.0
+            var count = 0
+            for (i in 0 until n) {
+                if (matched[i]) {
+                    sumDx += dx[i]
+                    sumDy += dy[i]
+                    count++
                 }
             }
+            if (count > 0) {
+                val shiftX = (sumDx / count) * LOCAL_SNAP_STEP_FACTOR
+                val shiftY = (sumDy / count) * LOCAL_SNAP_STEP_FACTOR
+                for (i in 0 until n) {
+                    stroke[i].x += shiftX
+                    stroke[i].y += shiftY
+                }
+            }
+            return
         }
-        return assembled
+
+        for (i in 0 until n) {
+            stroke[i].x += dx[i] * LOCAL_SNAP_STEP_FACTOR
+            stroke[i].y += dy[i] * LOCAL_SNAP_STEP_FACTOR
+        }
     }
 
-    internal fun isInkContinuousBridge(
+    private fun strokeArcLength(stroke: List<MutableGuideSample>): Double {
+        var total = 0.0
+        for (i in 0 until stroke.lastIndex) {
+            total += hypot(stroke[i + 1].x - stroke[i].x, stroke[i + 1].y - stroke[i].y)
+        }
+        return total
+    }
+
+    /**
+     * Scans outward from the stroke body across the outer [MAX_ENDPOINT_TRIM_FRACTION] bands:
+     * any white-space gap between the stroke body and an endpoint trims both the gap and any tip
+     * sitting on a separate neighboring stroke.
+     */
+    private fun trimOffInkEndpoints(
+        pts: List<PointD>,
+        mask: BinaryInkMask,
+        frame: UnderlayFrame,
+        strokeWidthCanvas: Double,
+    ): List<PointD> {
+        val n = pts.size
+        if (n < 2) return pts
+        val onInk = BooleanArray(n) { isInkAt(pts[it].x, pts[it].y, mask, frame) }
+        if (n == 2) {
+            return trimTwoPointStroke(pts[0], pts[1], onInk[0], onInk[1], mask, frame)
+        }
+
+        val maxTrim = ((n - 2) * MAX_ENDPOINT_TRIM_FRACTION).toInt().coerceAtLeast(1)
+        val bodyLo = min(maxTrim, n - 2)
+        val bodyHi = max(bodyLo, n - 1 - maxTrim)
+        if (!(bodyLo..bodyHi).any { onInk[it] }) return pts
+
+        var start = 0
+        for (i in bodyLo downTo 0) {
+            val gapForward = i + 1 < n && hasWhiteGap(pts[i], pts[i + 1], mask, frame, strokeWidthCanvas)
+            if (!onInk[i] || gapForward) {
+                start = i + 1
+                break
+            }
+        }
+        var end = n - 1
+        for (i in bodyHi until n) {
+            val gapBackward = i - 1 >= 0 && hasWhiteGap(pts[i - 1], pts[i], mask, frame, strokeWidthCanvas)
+            if (!onInk[i] || gapBackward) {
+                end = i - 1
+                break
+            }
+        }
+        if (end - start < 1) return pts
+        return if (start == 0 && end == n - 1) pts else pts.subList(start, end + 1)
+    }
+
+    private fun trimTwoPointStroke(
+        a: PointD,
+        b: PointD,
+        aOnInk: Boolean,
+        bOnInk: Boolean,
+        mask: BinaryInkMask,
+        frame: UnderlayFrame,
+    ): List<PointD> {
+        if (aOnInk == bOnInk) return listOf(a, b)
+        val onPt = if (aOnInk) a else b
+        val offPt = if (aOnInk) b else a
+        var lo = 0.0
+        var hi = 1.0
+        repeat(6) {
+            val mid = (lo + hi) * 0.5
+            val mx = onPt.x + (offPt.x - onPt.x) * mid
+            val my = onPt.y + (offPt.y - onPt.y) * mid
+            if (isInkAt(mx, my, mask, frame)) lo = mid else hi = mid
+        }
+        if (lo < 0.25) return listOf(a, b)
+        val edgePt = PointD(onPt.x + (offPt.x - onPt.x) * lo, onPt.y + (offPt.y - onPt.y) * lo)
+        return if (aOnInk) listOf(a, edgePt) else listOf(edgePt, b)
+    }
+
+    private fun hasWhiteGap(
         a: PointD,
         b: PointD,
         mask: BinaryInkMask,
@@ -424,243 +658,39 @@ object GuidedStrokeTracer {
         strokeWidthCanvas: Double,
     ): Boolean {
         val dist = hypot(b.x - a.x, b.y - a.y)
-        if (!dist.isFinite()) return false
-        if (dist <= max(4.0, strokeWidthCanvas * 0.45)) return true
         val fitScale = frame.fitScaleFor(mask.width, mask.height)
-        if (!fitScale.isFinite() || fitScale <= 0.0) return false
-
-        val steps = max(4, (dist / max(0.75, fitScale * 0.5)).toInt())
-        var inkHits = 0
-        var curWhiteRun = 0
-        var maxWhiteRun = 0
+        if (!dist.isFinite() || !fitScale.isFinite() || fitScale <= 0.0) return false
+        val stepCanvas = max(0.75, fitScale * 0.75)
+        val steps = (dist / stepCanvas).toInt().coerceIn(3, MAX_RAY_MARCH_STEPS)
+        val actualStepCanvas = dist / steps
+        val minGapCanvas = max(fitScale * 1.8, strokeWidthCanvas * 0.15)
+        var offInkRunCanvas = 0.0
         for (s in 1 until steps) {
             val t = s.toDouble() / steps
             val cx = a.x + (b.x - a.x) * t
             val cy = a.y + (b.y - a.y) * t
-            val mp = frame.canvasToMask(cx, cy, mask.width, mask.height)
-            if (mp.x.isFinite() && mp.y.isFinite() && isInkAt(mask, mp.x.roundToInt(), mp.y.roundToInt())) {
-                inkHits++
-                curWhiteRun = 0
+            if (!isInkAt(cx, cy, mask, frame)) {
+                offInkRunCanvas += actualStepCanvas
+                if (offInkRunCanvas >= minGapCanvas) return true
             } else {
-                curWhiteRun++
-                if (curWhiteRun > maxWhiteRun) maxWhiteRun = curWhiteRun
+                offInkRunCanvas = 0.0
             }
         }
-        val interiorCount = steps - 1
-        val stepLenCanvas = dist / steps
-        val maxAllowedGapCanvas = max(4.0, fitScale * 1.6)
-        if (maxWhiteRun * stepLenCanvas > maxAllowedGapCanvas) return false
-        // Allow up to 1 isolated miss on very short chords without failing ratio.
-        val minRequiredHits =
-            if (interiorCount <= 6) {
-                interiorCount - 1
-            } else {
-                (interiorCount * BRIDGE_MIN_INK_RATIO).toInt()
-            }
-        return inkHits >= minRequiredHits
+        return false
     }
 
     private fun isInkAt(
+        cx: Double,
+        cy: Double,
         mask: BinaryInkMask,
-        mx: Int,
-        my: Int,
+        frame: UnderlayFrame,
     ): Boolean {
+        val mp = frame.canvasToMask(cx, cy, mask.width, mask.height)
+        if (!mp.x.isFinite() || !mp.y.isFinite()) return false
+        val mx = mp.x.roundToInt()
+        val my = mp.y.roundToInt()
         if (mx !in 0 until mask.width || my !in 0 until mask.height) return false
         return mask.ink[my * mask.width + mx]
-    }
-
-    /**
-     * Splits a resampled skeleton edge only at sharp turning-angle corners (>= [CORNER_SPLIT_MIN_DEGREES]).
-     * Uses a stroke-width-scaled chord window so Zhang-Suen corner chamfers still register full bends.
-     */
-    private fun splitEdgeAtSharpCorners(
-        edge: SkeletonEdge,
-        sampled: SampledPolyline,
-        strokeWidthCanvas: Double,
-    ): List<SampledPolyline> {
-        val pts = sampled.points
-        val n = pts.size
-        val window = (strokeWidthCanvas / RESAMPLE_STEP_CANVAS).roundToInt().coerceIn(CORNER_WINDOW_SAMPLES, 5)
-        val minSep = max(CORNER_MIN_SEPARATION_SAMPLES, window)
-        if (edge.isClosedLoop) {
-            val ringLen =
-                if (n >= 2 && hypot(pts.first().x - pts.last().x, pts.first().y - pts.last().y) < 1e-3) n - 1 else n
-            if (ringLen < window * 2 + 2) return listOf(sampled)
-            val angles = DoubleArray(ringLen)
-            for (i in 0 until ringLen) {
-                val prev = pts[(i - window + ringLen) % ringLen]
-                val curr = pts[i]
-                val next = pts[(i + window) % ringLen]
-                angles[i] = turningAngleDegrees(prev, curr, next)
-            }
-            val corners = selectLocalMaxCorners(angles, CORNER_SPLIT_MIN_DEGREES, minSep, window, cyclic = true)
-            if (corners.size < 2) return listOf(sampled)
-            val pieces = mutableListOf<SampledPolyline>()
-            for (cIdx in corners.indices) {
-                val start = corners[cIdx]
-                val end = corners[(cIdx + 1) % corners.size]
-                val sub = mutableListOf<PointD>()
-                var k = start
-                while (true) {
-                    sub.add(pts[k])
-                    if (k == end) break
-                    k = (k + 1) % ringLen
-                }
-                if (sub.size >= 2) {
-                    pieces.add(attachTangentsAndParams(sub))
-                }
-            }
-            return pieces.ifEmpty { listOf(sampled) }
-        }
-
-        if (n < window * 2 + 1) return listOf(sampled)
-        val angles = DoubleArray(n)
-        for (i in window until n - window) {
-            angles[i] = turningAngleDegrees(pts[i - window], pts[i], pts[i + window])
-        }
-        val corners = selectLocalMaxCorners(angles, CORNER_SPLIT_MIN_DEGREES, minSep, window, cyclic = false)
-        if (corners.isEmpty()) return listOf(sampled)
-
-        val pieces = mutableListOf<SampledPolyline>()
-        var start = 0
-        for (c in corners) {
-            val sub = pts.subList(start, c + 1)
-            if (sub.size >= 2) pieces.add(attachTangentsAndParams(sub))
-            start = c
-        }
-        val tail = pts.subList(start, n)
-        if (tail.size >= 2) pieces.add(attachTangentsAndParams(tail))
-        return pieces
-    }
-
-    private fun turningAngleDegrees(
-        prev: PointD,
-        curr: PointD,
-        next: PointD,
-    ): Double {
-        val v1x = curr.x - prev.x
-        val v1y = curr.y - prev.y
-        val v2x = next.x - curr.x
-        val v2y = next.y - curr.y
-        val l1 = hypot(v1x, v1y)
-        val l2 = hypot(v2x, v2y)
-        if (l1 < 1e-6 || l2 < 1e-6) return 0.0
-        val cosTheta = ((v1x * v2x + v1y * v2y) / (l1 * l2)).coerceIn(-1.0, 1.0)
-        return Math.toDegrees(acos(cosTheta))
-    }
-
-    private fun selectLocalMaxCorners(
-        angles: DoubleArray,
-        minDegrees: Double,
-        minSep: Int,
-        window: Int,
-        cyclic: Boolean,
-    ): List<Int> {
-        val n = angles.size
-        val start = if (cyclic) 0 else window
-        val end = if (cyclic) n else n - window
-        val candidates = mutableListOf<Int>()
-        for (i in start until end) {
-            val a = angles[i]
-            if (a < minDegrees) continue
-            val prev = angles[if (cyclic) (i - 1 + n) % n else i - 1]
-            val next = angles[if (cyclic) (i + 1) % n else i + 1]
-            if (a >= prev && a >= next && (a > prev || a > next)) {
-                candidates.add(i)
-            }
-        }
-        candidates.sortByDescending { angles[it] }
-        val chosen = mutableListOf<Int>()
-        for (c in candidates) {
-            val farEnough =
-                chosen.all { prev ->
-                    val d = abs(prev - c)
-                    (if (cyclic) min(d, n - d) else d) >= minSep
-                }
-            if (farEnough) chosen.add(c)
-        }
-        chosen.sort()
-        return chosen
-    }
-
-    private fun rankGuideCandidatesForSegment(
-        segment: SampledPolyline,
-        sampledGuides: List<SampledPolyline>,
-        matchRadius: Double,
-    ): List<GuideCandidate> {
-        val pts = segment.points
-        val tangents = segment.tangents
-        val candidates = mutableListOf<GuideCandidate>()
-
-        for (k in sampledGuides.indices) {
-            val guide = sampledGuides[k]
-            val fwd = evaluateSegmentOrientation(k, pts, tangents, guide, matchRadius, dirSign = 1.0)
-            val rev = evaluateSegmentOrientation(k, pts, tangents, guide, matchRadius, dirSign = -1.0)
-            when {
-                fwd != null && rev != null -> {
-                    val fwdMid = (fwd.sStart + fwd.sEnd) * 0.5
-                    val revMid = (rev.sStart + rev.sEnd) * 0.5
-                    if (abs(fwdMid - revMid) >= 0.15) {
-                        // Distinct arms of a folded stroke (e.g. ㄥ in 糸/幺): keep both for rescue.
-                        candidates.add(fwd)
-                        candidates.add(rev)
-                    } else {
-                        candidates.add(if (fwd.cost <= rev.cost) fwd else rev)
-                    }
-                }
-                fwd != null -> candidates.add(fwd)
-                rev != null -> candidates.add(rev)
-            }
-        }
-        candidates.sortBy { it.cost }
-        return candidates
-    }
-
-    private fun evaluateSegmentOrientation(
-        guideIdx: Int,
-        pts: List<PointD>,
-        tangents: List<PointD>,
-        guide: SampledPolyline,
-        matchRadius: Double,
-        dirSign: Double,
-    ): GuideCandidate? {
-        val n = pts.size
-        var sumCost = 0.0
-        var sumDist = 0.0
-        var sumAlign = 0.0
-        var inRadius = 0
-        var minParam = Double.POSITIVE_INFINITY
-        var maxParam = Double.NEGATIVE_INFINITY
-
-        for (i in 0 until n) {
-            val tx = tangents[i].x * dirSign
-            val ty = tangents[i].y * dirSign
-            val proj = projectOntoGuideSigned(pts[i], tx, ty, guide)
-            if (proj.param < minParam) minParam = proj.param
-            if (proj.param > maxParam) maxParam = proj.param
-            if (proj.dist <= matchRadius) inRadius++
-            val signedDot = tx * proj.tangent.x + ty * proj.tangent.y
-            sumAlign += signedDot
-            sumDist += proj.dist
-            sumCost += proj.cost
-        }
-
-        val inRatio = inRadius.toDouble() / n
-        val meanDist = sumDist / n
-        val meanAlign = sumAlign / n
-        if (inRatio < MIN_SEGMENT_IN_RADIUS_RATIO ||
-            meanDist > matchRadius * 1.05 ||
-            meanAlign < MIN_SEGMENT_MEAN_ALIGN
-        ) {
-            return null
-        }
-        return GuideCandidate(
-            guideIdx = guideIdx,
-            cost = sumCost / n,
-            sStart = minParam,
-            sEnd = maxParam,
-            reversed = dirSign < 0.0,
-        )
     }
 
     private data class RectBounds(
@@ -675,19 +705,6 @@ object GuidedStrokeTracer {
         val centerY: Double get() = (minY + maxY) / 2.0
     }
 
-    private data class SampledPolyline(
-        val points: List<PointD>,
-        val tangents: List<PointD>,
-        val params: DoubleArray,
-    )
-
-    private data class GuideProjection(
-        val dist: Double,
-        val cost: Double,
-        val param: Double,
-        val tangent: PointD,
-    )
-
     private fun computeBounds(polylines: List<List<PointD>>): RectBounds? {
         var minX = Double.POSITIVE_INFINITY
         var minY = Double.POSITIVE_INFINITY
@@ -695,13 +712,14 @@ object GuidedStrokeTracer {
         var maxY = Double.NEGATIVE_INFINITY
         for (poly in polylines) {
             for (p in poly) {
+                if (!p.x.isFinite() || !p.y.isFinite()) continue
                 if (p.x < minX) minX = p.x
                 if (p.y < minY) minY = p.y
                 if (p.x > maxX) maxX = p.x
                 if (p.y > maxY) maxY = p.y
             }
         }
-        if (!minX.isFinite()) return null
+        if (!minX.isFinite() || !minY.isFinite() || !maxX.isFinite() || !maxY.isFinite()) return null
         return RectBounds(minX, minY, maxX, maxY)
     }
 
@@ -712,7 +730,7 @@ object GuidedStrokeTracer {
     ): List<List<PointD>> {
         val guideSpan = max(guideBox.width, guideBox.height)
         val skelSpan = max(skelBox.width, skelBox.height)
-        if (guideSpan < 1e-6 || skelSpan < 1e-6) return medians
+        if (!guideSpan.isFinite() || !skelSpan.isFinite() || guideSpan < 1e-6 || skelSpan < 1e-6) return medians
 
         val uniformScale = skelSpan / guideSpan
         val rawSx = if (guideBox.width >= 20.0 && skelBox.width >= 12.0) skelBox.width / guideBox.width else uniformScale
@@ -739,20 +757,14 @@ object GuidedStrokeTracer {
         }
     }
 
-    private fun resampleWithTangents(poly: List<PointD>): SampledPolyline {
+    private fun resamplePolylineUniform(
+        poly: List<PointD>,
+        step: Double,
+    ): List<PointD> {
         val totalLen = UnderlayAutoTracer.polylineLength(poly)
-        if (totalLen < 1e-6 || poly.size < 2) {
-            val fallback = poly.take(2)
-            return SampledPolyline(
-                points = fallback,
-                tangents = List(fallback.size) { PointD(1.0, 0.0) },
-                params = DoubleArray(fallback.size) { if (it == 0) 0.0 else 1.0 },
-            )
-        }
-
-        val steps = max(2, (totalLen / RESAMPLE_STEP_CANVAS).toInt())
+        if (!totalLen.isFinite() || totalLen < 1e-6 || poly.size < 2) return poly.take(2)
+        val steps = (totalLen / step).toInt().coerceIn(2, MAX_SEGMENT_SUBDIVISIONS * 4)
         val pts = ArrayList<PointD>(steps + 1)
-
         var segIdx = 0
         var segStartDist = 0.0
         var segLen = hypot(poly[1].x - poly[0].x, poly[1].y - poly[0].y)
@@ -769,107 +781,49 @@ object GuidedStrokeTracer {
             val b = poly[segIdx + 1]
             pts.add(PointD(a.x + (b.x - a.x) * frac, a.y + (b.y - a.y) * frac))
         }
-        return attachTangentsAndParams(pts)
+        return pts
     }
 
-    private fun attachTangentsAndParams(pts: List<PointD>): SampledPolyline {
-        val n = pts.size
-        val tangents = ArrayList<PointD>(n)
-        val params = DoubleArray(n)
-        val totalLen = max(1e-6, UnderlayAutoTracer.polylineLength(pts))
-        var acc = 0.0
-        for (i in 0 until n) {
-            if (i > 0) acc += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
-            params[i] = acc / totalLen
-            val prev = pts[max(0, i - 2)]
-            val next = pts[min(n - 1, i + 2)]
-            val dx = next.x - prev.x
-            val dy = next.y - prev.y
-            val len = hypot(dx, dy)
-            tangents.add(if (len > 1e-6) PointD(dx / len, dy / len) else PointD(1.0, 0.0))
-        }
-        return SampledPolyline(pts, tangents, params)
-    }
-
-    private fun coverageFraction(
-        src: List<PointD>,
-        dst: List<PointD>,
-        radiusSq: Double,
+    private fun guideCoverageFraction(
+        samples: List<MutableGuideSample>,
+        skelGrid: SpatialPointGrid,
+        radius: Double,
     ): Double {
+        val radiusSq = radius * radius
         var covered = 0
-        for (p in src) {
+        for (s in samples) {
             var hit = false
-            for (q in dst) {
-                val dx = p.x - q.x
-                val dy = p.y - q.y
-                if (dx * dx + dy * dy <= radiusSq) {
-                    hit = true
-                    break
+            skelGrid.forEachNearby(s.x, s.y, radius) { q ->
+                if (!hit) {
+                    val dx = s.x - q.x
+                    val dy = s.y - q.y
+                    if (dx * dx + dy * dy <= radiusSq) hit = true
                 }
             }
             if (hit) covered++
         }
-        return covered.toDouble() / src.size
+        return covered.toDouble() / samples.size
     }
 
-    private fun projectOntoGuideSigned(
-        p: PointD,
-        tx: Double,
-        ty: Double,
-        guide: SampledPolyline,
-    ): GuideProjection {
-        val pts = guide.points
-        var bestCost = Double.POSITIVE_INFINITY
-        var bestDist = Double.POSITIVE_INFINITY
-        var bestIdx = 0
-        var bestFrac = 0.0
-        var bestTangent = guide.tangents.firstOrNull() ?: PointD(1.0, 0.0)
-
-        for (i in 0 until pts.lastIndex) {
-            val a = pts[i]
-            val b = pts[i + 1]
-            val abx = b.x - a.x
-            val aby = b.y - a.y
-            val abLenSq = abx * abx + aby * aby
-            val t =
-                if (abLenSq > 1e-9) {
-                    (((p.x - a.x) * abx + (p.y - a.y) * aby) / abLenSq).coerceIn(0.0, 1.0)
-                } else {
-                    0.0
+    private fun skelCoverageFraction(
+        skelPoints: List<OrientedPoint>,
+        guideSamples: List<MutableGuideSample>,
+        radius: Double,
+    ): Double {
+        val guideGrid = SpatialPointGrid(guideSamples.map { OrientedPoint(it.x, it.y, it.inTx, it.inTy) })
+        val radiusSq = radius * radius
+        var covered = 0
+        for (p in skelPoints) {
+            var hit = false
+            guideGrid.forEachNearby(p.x, p.y, radius) { q ->
+                if (!hit) {
+                    val dx = p.x - q.x
+                    val dy = p.y - q.y
+                    if (dx * dx + dy * dy <= radiusSq) hit = true
                 }
-            val qx = a.x + abx * t
-            val qy = a.y + aby * t
-            val dx = p.x - qx
-            val dy = p.y - qy
-            val dist = sqrt(dx * dx + dy * dy)
-            val segLen = sqrt(abLenSq)
-            val segTan = if (segLen > 1e-6) PointD(abx / segLen, aby / segLen) else guide.tangents[i]
-            val signedDot = tx * segTan.x + ty * segTan.y
-            // Penalize anti-parallel arms strongly so acute zig-zag strokes (e.g. 糸/幺) never project onto the opposite arm.
-            val cost = dist + (1.0 - signedDot) * ORIENTATION_PENALTY_CANVAS
-            if (cost < bestCost) {
-                bestCost = cost
-                bestDist = dist
-                bestIdx = i
-                bestFrac = t
-                bestTangent = segTan
             }
+            if (hit) covered++
         }
-
-        val param = guide.params[bestIdx] + (guide.params[bestIdx + 1] - guide.params[bestIdx]) * bestFrac
-        return GuideProjection(dist = bestDist, cost = bestCost, param = param, tangent = bestTangent)
-    }
-
-    private fun orientCalligraphyDirection(poly: List<PointD>): List<PointD> {
-        if (poly.size < 2) return poly
-        val dx = poly.last().x - poly.first().x
-        val dy = poly.last().y - poly.first().y
-        val shouldReverse =
-            if (abs(dx) >= abs(dy)) {
-                dx < 0.0
-            } else {
-                dy < 0.0
-            }
-        return if (shouldReverse) poly.reversed() else poly
+        return covered.toDouble() / skelPoints.size
     }
 }
